@@ -108,10 +108,30 @@ describe('AI model settings form', () => {
     expect(save).not.toHaveBeenCalled(); expect(f.configFormError.value).toContain('思考程度')
     expect(f.configReasoningEffort.value).toBe('minimal')
     f.configReasoningEffort.value = 'high'; await f.submitConfigForm()
-    expect(save).toHaveBeenCalledWith(7, expect.objectContaining({ provider_kind: 'anthropic', reasoning_effort: 'high' }))
+    expect(save).not.toHaveBeenCalled()
+    expect(f.configFormError.value).toContain('请填写')
+    f.configApiKey.value = 'new-credential'
+    await f.submitConfigForm()
+    expect(save).toHaveBeenCalledWith(7, expect.objectContaining({ provider_kind: 'anthropic', reasoning_effort: 'high', api_key: 'new-credential' }))
+  })
+  it('keeps a key for the same service and blocks changing or clearing its URL without a replacement', async () => {
+    const save = vi.spyOn(useSettingsStore(), 'saveConfig').mockResolvedValue(true)
+    const f = form(); f.openConfigEdit(existing)
+    for (const url of ['https://other.example/v1', '']) {
+      f.configBaseUrl.value = url
+      f.configApiKey.value = '  '
+      await f.submitConfigForm()
+      expect(save).not.toHaveBeenCalled()
+      expect(f.configFormError.value).toContain('密钥')
+      expect(f.configFormOpen.value).toBe(true)
+    }
+    f.configBaseUrl.value = ` ${existing.base_url}/ `
+    f.configModel.value = 'updated'
+    await f.submitConfigForm()
+    expect(save).toHaveBeenCalledWith(7, expect.objectContaining({ api_key: null, model: 'updated' }))
   })
   it('creates text-only with null token limits without inferring from the model name', async () => {
-    const s = useSettingsStore(), save = vi.spyOn(s, 'addConfig').mockResolvedValue(true)
+    const s = useSettingsStore(), save = vi.spyOn(s, 'addConfig').mockResolvedValue(8)
     const f = form(); f.openConfigCreate(); f.configName.value = '新模型'; f.configModel.value = 'vision-audio-video-pro'
     await f.submitConfigForm()
     expect(save).toHaveBeenCalledWith({ name: '新模型', model: 'vision-audio-video-pro', provider_kind: 'openai_compat', base_url: null, api_key: null, context_window: null, max_output_tokens: null, input_modalities: ['text'], reasoning_effort: null, prompt_cache_mode: 'auto', prompt_cache_ttl: '5m', prompt_cache_key: null })

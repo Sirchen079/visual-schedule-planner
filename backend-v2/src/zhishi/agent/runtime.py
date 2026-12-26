@@ -793,10 +793,17 @@ class AgentRuntime:
         usage_dict = _usage_dict(usage)
         if usage_dict["total_tokens"] > 0:
             # 用量记录：TestModel 等无 token 计数时不落（provider/model 取配置）
-            from zhishi.domain.models import AIUsageLog
+            from sqlalchemy import select
+            from zhishi.domain.models import AIConfig, AIUsageLog
             meta = usage_meta or {}
+            # 请求期间配置可能已被移除，SQLite 还可能复用其编号。按原配置身份关联用量。
+            config_id = meta.get("config_id")
+            if config_id is not None:
+                config_id = select(AIConfig.id).where(
+                    AIConfig.id == config_id, AIConfig.created_at == meta.get("config_created_at"),
+                ).scalar_subquery()
             db.add(AIUsageLog(
-                config_id=meta.get("config_id"), run_id=run_id, kind="chat",
+                config_id=config_id, run_id=run_id, kind="chat",
                 provider=meta.get("provider") or "", model=meta.get("model") or str(self.model),
                 prompt_tokens=usage_dict["input_tokens"],
                 completion_tokens=usage_dict["output_tokens"],

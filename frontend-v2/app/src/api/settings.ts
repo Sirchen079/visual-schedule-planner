@@ -115,7 +115,12 @@ export function createAiConfig(body: AiConfigCreateBody): Promise<CreatedId> {
   return http.post<CreatedId>('/ai/configs', body)
 }
 
-/** 编辑提交完整 ConfigBody；空 api_key 保留已保存密钥。保存后重拉列表。 */
+/** 与后端一致，尾部斜杠和两端空白不改变服务地址。 */
+export function sameBaseUrl(a?: string | null, b?: string | null): boolean {
+  return (a ?? '').trim().replace(/\/+$/, '') === (b ?? '').trim().replace(/\/+$/, '')
+}
+
+/** 地址与接口格式不变时，空 api_key 保留已保存密钥。 */
 export function updateAiConfig(cid: number, body: AiConfigCreateBody): Promise<unknown> {
   return http.put<unknown>(`/ai/configs/${cid}`, body)
 }
@@ -123,6 +128,14 @@ export function updateAiConfig(cid: number, body: AiConfigCreateBody): Promise<u
 /** 启用（单选语义：会把其余配置全部置为未启用）。 */
 export function enableAiConfig(cid: number): Promise<McpEnableResult> {
   return http.post<McpEnableResult>(`/ai/configs/${cid}/enable`)
+}
+
+export function disableAiConfig(cid: number): Promise<McpEnableResult> {
+  return http.post<McpEnableResult>(`/ai/configs/${cid}/disable`)
+}
+
+export function deleteAiConfig(cid: number): Promise<void> {
+  return http.del(`/ai/configs/${cid}`)
 }
 
 /* ---- AI 技能（/ai/skills） ---- */
@@ -192,7 +205,7 @@ export function deleteSkill(sid: number): Promise<void> {
   return http.del(`/ai/skills/${sid}`)
 }
 
-/* ---- 扫描件 OCR（/api/settings/ocr，手写类型：rest.d.ts 红线不重生成，仿 memories.ts 风格） ---- */
+/* ---- 扫描件 OCR（/api/settings/ocr） ---- */
 
 /** OCR 模型配置回包：密钥永不回显，只给 has_api_key 状态。 */
 export interface OcrConfig {

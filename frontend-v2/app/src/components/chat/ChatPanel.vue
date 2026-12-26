@@ -22,7 +22,7 @@ const emit = defineEmits<{ close: [] }>()
 const run = useRunStore()
 const conv = useConversationStore()
 const settings = useSettingsStore()
-const activeModel = computed(() => settings.configs?.find(c => c.enabled))
+const activeModel = computed(() => settings.configs?.find(c => c.enabled && c.has_api_key !== false))
 const needsModel = computed(() => !!settings.configs && !activeModel.value)
 function modelSettings() {
   const path = '/settings?section=configs'

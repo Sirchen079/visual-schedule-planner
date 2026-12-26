@@ -4364,6 +4364,40 @@
             }
           }
         }
+      },
+      "delete": {
+        "tags": [
+          "ai"
+        ],
+        "summary": "Delete Config",
+        "description": "删除本机配置与对应密钥，保留已发生的用量和会话。",
+        "operationId": "delete_config_ai_configs__cid__delete",
+        "parameters": [
+          {
+            "name": "cid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Cid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/ai/configs/{cid}/enable": {
@@ -4373,6 +4407,48 @@
         ],
         "summary": "Enable Config",
         "operationId": "enable_config_ai_configs__cid__enable_post",
+        "parameters": [
+          {
+            "name": "cid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Cid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnableOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ai/configs/{cid}/disable": {
+      "post": {
+        "tags": [
+          "ai"
+        ],
+        "summary": "Disable Config",
+        "operationId": "disable_config_ai_configs__cid__disable_post",
         "parameters": [
           {
             "name": "cid",

@@ -47,6 +47,7 @@
 | --- | --- |
 | 找不到对话框？ | 点左侧“对话”图标，或在输入框外按 C。 |
 | AI 会覆盖已有的日记和任务排期吗？ | 标准和谨慎模式下，改写当天日记或同一任务当天的排期前，会显示原文和拟议修改。等待期间记录有变，旧审批就会失效。 |
+| 想暂停使用或删除模型？ | 在“设置 → AI 模型”点“停用”可保留配置和密钥。确认删除会清除该配置和本机密钥，保留历史对话和用量。更换地址或接口格式时，请重新填写对应服务的密钥。 |
 | AI 连接失败？ | 检查配置是否启用，再按 [接入教程的排错表](docs/ai-api-guide.md#常见问题) 核对错误。启用后发送一条消息测试连接。 |
 | 任务怎样显示在日历和今日里？ | 给任务安排日期，或设置开始日、截止日，便会显示在对应日期。子任务随父任务展示；全天、时间未定和夜间安排也会保留。 |
 | 关闭窗口后还会提醒吗？ | 留在托盘运行时可以；彻底退出知时、电脑关机或休眠期间，不能及时提醒。 |
@@ -57,14 +58,16 @@
 
 ### 更新安装包被智能应用控制拦截
 
-部分 Windows 11 电脑会拦截更新安装包，导致知时退出后没有开始安装，重新打开仍是旧版本。本机遇到该问题后，手动关闭智能应用控制，同一份 2.21.2 安装包已成功安装。
+目前 Windows 安装包未签名。若系统明确拦截，请保留防护并继续使用原版本。受管理的设备请联系管理员。智能应用控制不支持单独放行某个应用，详见[微软的常见问题说明](https://support.microsoft.com/zh-cn/windows/security/threat-malware-protection/smart-app-control-frequently-asked-questions)。
 
-1. 打开 Windows **设置 → 隐私与安全性 → Windows 安全中心 → 应用和浏览器控制**。
-2. 在“智能应用控制”下打开 **智能应用控制设置**，选择 **关闭**。
-3. 重新打开知时，检查更新并安装；也可以从 [官方下载页面](https://github.com/Sirchen079/visual-schedule-planner/releases/latest) 下载新安装包，退出知时后安装到原目录。
-4. 安装完成后打开知时，检查更新，确认当前版本已变更，并显示“当前已是最新发布版本”。
+如需核对下载是否完整，在[同一个发布页](https://github.com/Sirchen079/visual-schedule-planner/releases/latest)下载安装包和 `SHA256SUMS.txt`，用 PowerShell 计算安装包的 [SHA-256](https://learn.microsoft.com/zh-cn/powershell/module/microsoft.powershell.utility/get-filehash)。
 
-关闭智能应用控制会同时停用它对其他应用的检查。操作前请确认安装包来自上述官方页面，并阅读 [微软的智能应用控制说明](https://support.microsoft.com/zh-CN/Windows/Security/Threat-Malware-Protection/smart-app-control-frequently-asked-questions)。
+```powershell
+$installer = Read-Host '粘贴安装包的完整路径'
+Get-FileHash -LiteralPath $installer.Trim('"') -Algorithm SHA256 | Select-Object -ExpandProperty Hash
+```
+
+与清单里同名安装包的完整校验值比对，忽略字母大小写。结果不一致时，请停止安装。哈希一致只能核对文件内容，无法验证发布者身份。
 
 ## 数据与隐私
 

@@ -1,14 +1,18 @@
 import json
+from uuid import uuid4
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from zhishi.adapters.web_services import KEY_REF_SETTING
+from zhishi.agent import ocr
 from zhishi.domain import onboarding, settingsvc
 from zhishi.domain.models import AppSetting
 from zhishi.server.deps import get_db
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
+_SERVICE_SETTINGS = {ocr.CONFIG_KEY, KEY_REF_SETTING}
 
 
 @router.get('/onboarding', response_model=onboarding.OnboardingState)
@@ -24,7 +28,7 @@ def finish_onboarding(body: onboarding.OnboardingFinish, db: Session = Depends(g
 @router.get("", response_model=dict[str, str])
 def get_settings(db: Session = Depends(get_db)):
     merged = dict(settingsvc.DEFAULTS)
-    for row in db.scalars(select(AppSetting)):
+    for row in db.scalars(select(AppSetting).where(AppSetting.key.not_in(_SERVICE_SETTINGS))):
         merged[row.key] = row.value
     return merged
 
@@ -32,6 +36,8 @@ def get_settings(db: Session = Depends(get_db)):
 @router.put("", response_model=dict[str, str])
 def put_settings(body: dict, db: Session = Depends(get_db)):
     items = body.get("settings") or {}
+    if _SERVICE_SETTINGS.intersection(items):
+        raise HTTPException(400, '请在对应服务的设置页修改连接和密钥。')
     for key, value in items.items():
         settingsvc.set_setting(db, str(key), str(value))
     return get_settings(db)
@@ -54,34 +60,38 @@ class OcrConfigIn(BaseModel):
 
 @router.get('/ocr', response_model=OcrConfigOut)
 def get_ocr(db: Session = Depends(get_db)):
-    from zhishi.agent.ocr import load_ocr_config
-    cfg = load_ocr_config(db) or {}
-    raw = _raw_ocr(db)
+    from zhishi.infra import secrets
+    raw = ocr.read_ocr_settings(db)
     return OcrConfigOut(base_url=raw.get('base_url', ''), model=raw.get('model', ''),
-                        has_api_key=bool(cfg))
+                        has_api_key=bool(raw['key_ref'] and secrets.load_api_key(raw['key_ref'])))
 
 
 @router.put('/ocr', response_model=OcrConfigOut)
 def put_ocr(body: OcrConfigIn, db: Session = Depends(get_db)):
-    from zhishi.infra.secrets import delete_api_key, store_api_key
-    from zhishi.agent.ocr import CONFIG_KEY, KEY_REF, load_ocr_config
-    raw = _raw_ocr(db)
-    raw['base_url'] = body.base_url.strip()
-    raw['model'] = body.model.strip()
-    raw['pdf_mode'] = 'auto'
-    settingsvc.set_setting(db, CONFIG_KEY, json.dumps(raw, ensure_ascii=False))
-    if body.api_key is not None:
-        if body.api_key.strip():
-            store_api_key(KEY_REF, body.api_key.strip())
-        else:
-            delete_api_key(KEY_REF)
-    configured = load_ocr_config(db) is not None
-    return OcrConfigOut(base_url=raw['base_url'], model=raw['model'], has_api_key=configured)
-
-
-def _raw_ocr(db: Session) -> dict:
-    from zhishi.agent.ocr import CONFIG_KEY
+    from zhishi.infra import secrets
+    db.connection().exec_driver_sql('BEGIN IMMEDIATE')
+    raw = ocr.read_ocr_settings(db)
+    old_ref = raw['key_ref']
+    url = body.base_url.strip()
+    model = body.model.strip()
+    key = body.api_key.strip() if body.api_key is not None else None
+    changed = url.rstrip('/') != raw.get('base_url', '').strip().rstrip('/')
+    keeping_key = bool(key is None and old_ref and secrets.load_api_key(old_ref))
+    if changed and keeping_key:
+        raise HTTPException(400, 'OCR 服务地址已更改，请填写新服务的 API 密钥，或先移除原密钥。')
+    if (key or keeping_key) and (not url or not model):
+        raise HTTPException(400, '请填写 OCR 服务地址和模型名称。')
+    new_ref = old_ref if key is None and not changed else (f'ocr:{uuid4().hex}' if key else '')
+    raw.update(base_url=url, model=model, pdf_mode='auto', key_ref=new_ref)
     try:
-        return json.loads(settingsvc.get_setting(db, CONFIG_KEY, '') or '{}')
-    except (ValueError, TypeError):
-        return {}
+        if key:
+            secrets.store_api_key(new_ref, key)
+        settingsvc.set_setting(db, ocr.CONFIG_KEY, json.dumps(raw, ensure_ascii=False))
+    except Exception:
+        db.rollback()
+        if key:
+            secrets.delete_api_key(new_ref)
+        raise HTTPException(500, 'OCR 设置保存失败，请检查系统凭据库后重试。') from None
+    if key is not None and old_ref and old_ref != new_ref:
+        secrets.delete_api_key(old_ref)
+    return get_ocr(db)

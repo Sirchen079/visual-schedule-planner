@@ -28,7 +28,7 @@ HEALTH_TIMEOUT_SEC = 90.0
 
 
 def verify_versions() -> None:
-    """发布构建前置：五处声明与 README 版本必须与根 VERSION 一致，避免发出错版安装包。"""
+    """构建前检查各处版本声明与仓库根目录 VERSION 是否一致。"""
     from check_versions import check
     report = check()
     if not report.ok:

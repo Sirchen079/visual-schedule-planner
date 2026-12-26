@@ -49,13 +49,13 @@ def verify(exe, report_path):
         sock.bind(('127.0.0.1', 0))
         port = sock.getsockname()[1]
 
-    def request(path, body=None, *, text=False):
+    def request(path, body=None, *, text=False, method=None):
         raw = None if body is None else json.dumps(body).encode()
         req = Request(f'http://127.0.0.1:{port}{path}', data=raw,
-                      headers={'Content-Type': 'application/json'})
+                      headers={'Content-Type': 'application/json'}, method=method)
         with urlopen(req, timeout=60) as response:
             result = response.read().decode()
-        return result if text else json.loads(result)
+        return result if text or not result else json.loads(result)
 
     with tempfile.TemporaryDirectory(prefix='zhishi-packaged-cache-') as root:
         env = {**os.environ, 'ZHISHI_DATA_DIR': root}
@@ -64,6 +64,7 @@ def verify(exe, report_path):
             proc = subprocess.Popen([str(exe.resolve()), '--port', str(port)], cwd=root,
                 env=env, stdout=log, stderr=subprocess.STDOUT,
                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            config = None
             try:
                 deadline = time.monotonic() + 60
                 while True:
@@ -101,16 +102,20 @@ def verify(exe, report_path):
                 report_path.write_text(json.dumps({'health': health, 'totals': totals,
                     'provider': 'local synthetic streaming server', 'personal_data_used': False},
                     ensure_ascii=False, indent=2), encoding='utf8')
-                print('PACKAGED_CACHE_PASS')
             finally:
                 try:
-                    request('/shutdown', {})
-                    proc.wait(timeout=15)
-                except Exception:
-                    proc.terminate()
-                    proc.wait(timeout=10)
-                provider.shutdown()
-                provider.server_close()
+                    if config is not None:
+                        request(f"/ai/configs/{config['id']}", method='DELETE')
+                finally:
+                    try:
+                        request('/shutdown', {})
+                        proc.wait(timeout=15)
+                    except Exception:
+                        proc.terminate()
+                        proc.wait(timeout=10)
+                    provider.shutdown()
+                    provider.server_close()
+            print('PACKAGED_CACHE_PASS')
 
 
 if __name__ == '__main__':

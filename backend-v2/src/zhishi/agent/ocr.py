@@ -7,8 +7,7 @@ ensure_parsed 落 pending 状态并经 ocr_kicker 钩子调度本模块 → 后�
 回填 extracted_text（中途可读、进度可见）→ 全部完成后 md_status=done。
 
 失败模式：单页超时/报错保留占位并记警告；存在失败页时 md_status=failed
-（资料库「重新解析」可重试）。密钥走 keyring（infra.secrets），设置里只存
-base_url/model，不回显。"""
+（资料库「重新解析」可重试）。密钥走 keyring，配置内只存引用。"""
 from __future__ import annotations
 
 import asyncio
@@ -30,18 +29,28 @@ _futures: set = set()
 _main_loop = None   # register() 在启动时捕获：kick 的调用方（工具线程池/to_thread）没有事件循环
 
 
-def load_ocr_config(db) -> dict | None:
-    """读取 OCR 模型配置；缺 base_url/model 或 key 视为未配置（返回 None）。"""
+def read_ocr_settings(db) -> dict:
+    """旧配置使用固定的凭据名。空白工作区不继承其他工作区的密钥。"""
     from zhishi.domain import settingsvc
-    from zhishi.infra.secrets import load_api_key
     try:
         raw = json.loads(settingsvc.get_setting(db, CONFIG_KEY, '') or '{}')
     except (ValueError, TypeError):
-        return None
+        raw = {}
+    if not isinstance(raw, dict):
+        raw = {}
+    if 'key_ref' not in raw:
+        raw['key_ref'] = KEY_REF if raw.get('base_url') else ''
+    return raw
+
+
+def load_ocr_config(db) -> dict | None:
+    """缺少地址、模型或密钥时暂停识别。"""
+    from zhishi.infra.secrets import load_api_key
+    raw = read_ocr_settings(db)
     cfg = {
         'base_url': str(raw.get('base_url') or '').strip().rstrip('/'),
         'model': str(raw.get('model') or '').strip(),
-        'api_key': load_api_key(KEY_REF) or '',
+        'api_key': load_api_key(raw['key_ref']) if raw['key_ref'] else '',
     }
     if not cfg['base_url'] or not cfg['model'] or not cfg['api_key']:
         return None

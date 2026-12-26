@@ -325,7 +325,7 @@ describe('settings store', () => {
         price_output: 0,
         request_limit: 0,
       }),
-    ).toBe(true)
+    ).toBe(2)
     expect(spy).toHaveBeenCalledTimes(2)
     expect(store.configs?.map((c) => c.id)).toEqual([1, 2])
     vi.unstubAllGlobals()
@@ -355,6 +355,37 @@ describe('settings store', () => {
     expect(store.configs?.find((c) => c.id === 1)?.enabled).toBe(true)
     expect(store.configs?.find((c) => c.id === 2)?.enabled).toBe(false)
     expect(store.actionError).toContain('启用失败')
+    vi.unstubAllGlobals()
+  })
+
+  it('停用只影响指定配置，删除成功后才移出列表', async () => {
+    const store = useSettingsStore()
+    store.configs = [makeConfig({ id: 1, enabled: true }), makeConfig({ id: 2, enabled: false })]
+    const requests: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (url, init) => {
+      requests.push(`${init.method} ${url}`)
+      return init.method === 'DELETE' ? new Response(null, { status: 204 }) : jsonResponse({ ok: true, enabled: false })
+    }))
+    expect(await store.enableConfig(2, false)).toBe(true)
+    expect(store.configs?.[0].enabled).toBe(true)
+    expect(await store.enableConfig(1, false)).toBe(true)
+    expect(store.configs?.some(c => c.enabled)).toBe(false)
+    expect(await store.removeConfig(1)).toBe(true)
+    expect(store.configs?.map(c => c.id)).toEqual([2])
+    expect(requests[1]).toMatch(/^POST .*\/ai\/configs\/1\/disable$/)
+    expect(requests[2]).toMatch(/^DELETE .*\/ai\/configs\/1$/)
+    expect(store.busyConfigs).toEqual([])
+    vi.unstubAllGlobals()
+  })
+
+  it('删除失败保留已启用配置，可重试', async () => {
+    const store = useSettingsStore()
+    store.configs = [makeConfig({ id: 1, enabled: true })]
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ detail: '暂不可用' }, 503)))
+    expect(await store.removeConfig(1)).toBe(false)
+    expect(store.configs?.[0].enabled).toBe(true)
+    expect(store.actionError).toContain('删除失败')
+    expect(store.busyConfigs).toEqual([])
     vi.unstubAllGlobals()
   })
 

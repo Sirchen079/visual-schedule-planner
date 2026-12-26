@@ -14,7 +14,7 @@
 
 用法：
   python scripts/check_versions.py                校验；不一致 exit 1
-  python scripts/check_versions.py --set 2.25.0   统一写入；随后重跑 export_contracts.py
+  python scripts/check_versions.py --set X.Y.Z   统一写入，随后重跑 export_contracts.py
 """
 from __future__ import annotations
 

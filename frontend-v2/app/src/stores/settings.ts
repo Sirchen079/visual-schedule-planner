@@ -24,6 +24,8 @@ import {
   deleteSkill,
   disableActiveSkill,
   enableAiConfig,
+  disableAiConfig,
+  deleteAiConfig,
   enableSkill,
   getSettings,
   listAiConfigs,
@@ -375,16 +377,16 @@ export const useSettingsStore = defineStore('settings', {
     /* ---- AI 配置管理 ---- */
 
     /** 添加配置：201 只回 {id}，重拉列表落定。 */
-    async addConfig(body: AiConfigCreateBody): Promise<boolean> {
+    async addConfig(body: AiConfigCreateBody): Promise<number | null> {
       this.savingConfig = true
       this.actionError = null
       try {
-        await createAiConfig(body)
+        const { id } = await createAiConfig(body)
         await this.loadConfigs()
-        return true
+        return id
       } catch (e) {
         this.actionError = e instanceof Error ? `添加失败：${e.message}` : '添加失败'
-        return false
+        return null
       } finally {
         this.savingConfig = false
       }
@@ -406,20 +408,38 @@ export const useSettingsStore = defineStore('settings', {
       }
     },
 
-    /** 启用配置（单选语义）：以回包 ok 校验后本地落定 —— 目标启用、其余全部未启用。 */
-    async enableConfig(cid: number): Promise<boolean> {
+    /** 启用时切换到此配置，停用时仅修改目标。 */
+    async enableConfig(cid: number, enabled = true): Promise<boolean> {
+      const action = enabled ? '启用' : '停用'
       this.busyConfigs = [...this.busyConfigs, cid]
       this.actionError = null
       try {
-        const res = await enableAiConfig(cid)
+        const res = enabled ? await enableAiConfig(cid) : await disableAiConfig(cid)
         if (res.ok === false) {
-          this.actionError = '启用未生效，请重试'
+          this.actionError = `${action}未生效，请重试`
           return false
         }
-        this.configs = (this.configs ?? []).map((c) => ({ ...c, enabled: c.id === cid }))
+        this.configs = (this.configs ?? []).map((c) =>
+          enabled || c.id === cid ? { ...c, enabled: enabled && c.id === cid } : c,
+        )
         return true
       } catch (e) {
-        this.actionError = e instanceof Error ? `启用失败：${e.message}` : '启用失败'
+        this.actionError = e instanceof Error ? `${action}失败：${e.message}` : `${action}失败`
+        return false
+      } finally {
+        this.busyConfigs = this.busyConfigs.filter((x) => x !== cid)
+      }
+    },
+
+    async removeConfig(cid: number): Promise<boolean> {
+      this.busyConfigs = [...this.busyConfigs, cid]
+      this.actionError = null
+      try {
+        await deleteAiConfig(cid)
+        this.configs = (this.configs ?? []).filter(c => c.id !== cid)
+        return true
+      } catch (e) {
+        this.actionError = e instanceof Error ? `删除失败：${e.message}` : '删除失败'
         return false
       } finally {
         this.busyConfigs = this.busyConfigs.filter((x) => x !== cid)

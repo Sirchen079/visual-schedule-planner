@@ -57,12 +57,12 @@ def verify(exe: Path, report: Path):
         sock.bind(('127.0.0.1', 0))
         port = sock.getsockname()[1]
 
-    def request(path, body=None, text=False):
+    def request(path, body=None, text=False, method=None):
         req = Request(f'http://127.0.0.1:{port}{path}', data=None if body is None else json.dumps(body).encode(),
-                      headers={'Content-Type': 'application/json'})
+                      headers={'Content-Type': 'application/json'}, method=method)
         with urlopen(req, timeout=60) as response:
             value = response.read().decode()
-        return value if text else json.loads(value)
+        return value if text or not value else json.loads(value)
 
     def events(path, body):
         result = [json.loads(line[6:]) for line in request(path, body, True).splitlines() if line.startswith('data: ')]
@@ -75,6 +75,7 @@ def verify(exe: Path, report: Path):
         with (Path(root) / 'backend.log').open('wb') as log:
             proc = subprocess.Popen([str(exe.resolve()), '--port', str(port)], cwd=root, env=env,
                 stdout=log, stderr=subprocess.STDOUT, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            cfg = None
             try:
                 deadline = time.monotonic() + 60
                 while True:
@@ -114,16 +115,20 @@ def verify(exe: Path, report: Path):
                 report.write_text(json.dumps({'health': health, 'normal_skill': True, 'brainstorm_ask_answer_resume': True,
                     'brainstorm_readonly': True, 'plan_card': True, 'cache_hit_rate': totals['cache_hit_rate'],
                     'personal_data_used': False}, ensure_ascii=False, indent=2), encoding='utf-8')
-                print('PACKAGED_BRAINSTORM_PASS')
             finally:
                 try:
-                    request('/shutdown', {})
-                    proc.wait(timeout=15)
-                except Exception:
-                    proc.terminate()
-                    proc.wait(timeout=10)
-                provider.shutdown()
-                provider.server_close()
+                    if cfg is not None:
+                        request(f"/ai/configs/{cfg['id']}", method='DELETE')
+                finally:
+                    try:
+                        request('/shutdown', {})
+                        proc.wait(timeout=15)
+                    except Exception:
+                        proc.terminate()
+                        proc.wait(timeout=10)
+                    provider.shutdown()
+                    provider.server_close()
+            print('PACKAGED_BRAINSTORM_PASS')
 
 
 if __name__ == '__main__':

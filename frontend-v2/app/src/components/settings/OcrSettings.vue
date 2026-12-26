@@ -3,13 +3,12 @@
  * 设置 · 扫描件 OCR 区块：
  * - 扫描件 PDF 的逐页 OCR 模型（openai_compat 视觉端点，如硅基流动 DeepSeek-OCR）；
  *   未配置时扫描页无法识别，资料库的识别失败行会引导来这里。
- * - api_key 三态：留空提交不带字段=保留已保存密钥（后端永不回显，本表单也永不回填）；
- *   填写=替换。has_api_key=true 时徽标显示「已保存」。
+ * - 同一地址下省略 api_key 保留密钥，填写替换，确认移除才发送空字符串。
  * - 加载 GET /api/settings/ocr 回填 base_url/model；保存 PUT 部分更新。
  */
-import { onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import DomainState from '../domain/DomainState.vue'
-import { getOcrConfig, updateOcrConfig, type OcrConfig } from '../../api/settings'
+import { getOcrConfig, sameBaseUrl, updateOcrConfig, type OcrConfig } from '../../api/settings'
 
 const config = ref<OcrConfig | null>(null)
 const loading = ref(false)
@@ -20,6 +19,20 @@ const keyInput = ref('')
 const saving = ref(false)
 const savedNote = ref('')
 const saveError = ref<string | null>(null)
+const keyField = ref<HTMLInputElement>()
+const removeButton = ref<HTMLButtonElement>()
+const cancelButton = ref<HTMLButtonElement>()
+const confirmingRemoval = ref(false)
+const addressChanged = computed(() => config.value?.has_api_key && !sameBaseUrl(baseUrl.value, config.value.base_url))
+const needsKey = computed(() => addressChanged.value && !keyInput.value.trim())
+const keyMessage = '服务地址已更改，请填写新服务的密钥，或先移除原密钥。'
+const props = defineProps<{ active?: boolean }>()
+watch(() => props.active, () => { confirmingRemoval.value = false })
+watch([baseUrl, model, keyInput], () => {
+  savedNote.value = ''
+  saveError.value = null
+  confirmingRemoval.value = false
+}, { flush: 'sync' })
 
 async function load(): Promise<void> {
   loading.value = true
@@ -37,26 +50,47 @@ async function load(): Promise<void> {
   }
 }
 
-async function save(): Promise<void> {
-  if (saving.value) return
+function showRemoval(visible: boolean) {
+  confirmingRemoval.value = visible
+  void nextTick(() => (visible ? cancelButton : removeButton).value?.focus())
+}
+
+async function save(remove = false): Promise<void> {
+  if (saving.value || !config.value || remove !== confirmingRemoval.value) return
+  if (!remove && needsKey.value) {
+    saveError.value = keyMessage
+    keyField.value?.focus()
+    return
+  }
+  if (!remove && (config.value.has_api_key || keyInput.value.trim()) && (!baseUrl.value.trim() || !model.value.trim())) {
+    saveError.value = '请填写 OCR 服务地址和模型名称。'
+    return
+  }
   saving.value = true
   saveError.value = null
   savedNote.value = ''
   try {
     const key = keyInput.value.trim()
-    // 留空 = 不带 api_key 字段（后端保留现有密钥）；填写 = 替换。清除密钥由后端空串语义预留。
-    const updated = await updateOcrConfig({
+    const updated = await updateOcrConfig(remove ? {
+      base_url: config.value.base_url, model: config.value.model, api_key: '',
+    } : {
       base_url: baseUrl.value.trim(),
       model: model.value.trim(),
       ...(key ? { api_key: key } : {}),
     })
     config.value = updated
+    if (remove) {
+      confirmingRemoval.value = false
+      savedNote.value = '已移除本机密钥。重新填写并保存后可继续识别扫描页。'
+      void nextTick(() => keyField.value?.focus())
+      return
+    }
     baseUrl.value = updated.base_url
     model.value = updated.model
     keyInput.value = ''
     savedNote.value = updated.has_api_key
       ? '扫描件 OCR 设置已保存'
-      : '已保存；尚未配置 API Key，扫描页暂时无法识别'
+      : '已保存。尚未配置 API Key，扫描页暂时无法识别'
   } catch (e) {
     saveError.value = e instanceof Error ? e.message : '扫描件 OCR 设置保存失败'
   } finally {
@@ -80,8 +114,7 @@ onMounted(() => { void load() })
     </header>
 
     <p class="f-hint">
-      上传的扫描件 PDF 会逐页做 OCR 转成可检索的 Markdown。填写一个 openai 兼容的视觉模型接口；
-      识别在后台进行，识别失败的文件可在资料库点「重新解析」重试。
+      知时会把扫描页发送到下方的视觉模型服务，逐页识别为可检索的文字。请使用兼容 OpenAI 的接口。识别失败后，可在资料库点「重新解析」。
     </p>
 
     <DomainState
@@ -92,12 +125,13 @@ onMounted(() => { void load() })
       @retry="load()"
     />
 
-    <form v-if="config" class="ocr-form" @submit.prevent="save">
-      <p v-if="saveError" class="form-error" role="alert">{{ saveError }}</p>
+    <form v-if="config" class="ocr-form" @submit.prevent="save()" @keydown.esc="confirmingRemoval && !saving && showRemoval(false)">
+      <p v-if="saveError && saveError !== keyMessage" class="form-error" role="alert">{{ saveError }}</p>
       <div class="form-row">
         <label class="f-label" for="ocr-base-url">Base URL</label>
         <input
           id="ocr-base-url"
+          :disabled="saving"
           v-model="baseUrl"
           class="t-input grow"
           placeholder="https://api.siliconflow.cn/v1"
@@ -109,6 +143,7 @@ onMounted(() => { void load() })
         <label class="f-label" for="ocr-model">模型</label>
         <input
           id="ocr-model"
+          :disabled="saving"
           v-model="model"
           class="t-input grow"
           placeholder="deepseek-ai/DeepSeek-OCR"
@@ -120,16 +155,27 @@ onMounted(() => { void load() })
         <label class="f-label" for="ocr-api-key">API Key</label>
         <input
           id="ocr-api-key"
+          ref="keyField"
+          :disabled="saving"
+          aria-describedby="ocr-key-note"
+          :aria-invalid="saveError === keyMessage"
           v-model="keyInput"
           type="password"
           class="t-input grow"
           autocomplete="new-password"
-          :placeholder="config.has_api_key ? '留空则保留已保存的密钥' : 'sk-…'"
+          :placeholder="addressChanged ? '填写新服务的密钥' : config.has_api_key ? '留空则保留已保存的密钥' : 'sk-…'"
         />
-        <span v-if="config.has_api_key" class="badge" data-tone="ok">已保存</span>
       </div>
-      <span class="f-hint">密钥保存在本地凭据存储、永不回显：留空提交即保留已保存的密钥，填写新值则替换。</span>
-      <div class="form-row foot">
+      <span id="ocr-key-note" class="f-hint" :class="{ 'form-error': saveError === keyMessage }" role="status">
+        {{ needsKey ? keyMessage : config.has_api_key && !addressChanged ? '留空保留本机密钥，填写新值后保存即可替换。' : '密钥保存在本机凭据存储中，保存后不再显示。' }}
+      </span>
+      <div v-if="confirmingRemoval" class="form-row foot">
+        <span id="ocr-remove-note" class="f-hint" role="alert">移除本机密钥后将暂停识别。已保存的地址和模型不变。</span>
+        <button ref="cancelButton" type="button" class="act" aria-describedby="ocr-remove-note" :disabled="saving" @click="showRemoval(false)">取消</button>
+        <button type="button" class="act danger" :disabled="saving" @click="save(true)">{{ saving ? '移除中…' : '确认移除' }}</button>
+      </div>
+      <div v-else class="form-row foot">
+        <button v-if="config.has_api_key" ref="removeButton" type="button" class="act danger" :disabled="saving" @click="showRemoval(true)">移除密钥</button>
         <button id="ocr-save" type="submit" class="act" :disabled="saving">
           {{ saving ? '保存中…' : '保存' }}
         </button>
@@ -151,6 +197,11 @@ onMounted(() => { void load() })
   gap: 10px;
   scroll-margin-top: 76px;
 }
+.ocr-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
 .o-head {
   display: flex;
   align-items: baseline;
@@ -171,6 +222,7 @@ onMounted(() => { void load() })
   gap: 10px;
 }
 .f-label {
+  min-width: 72px;
   font-size: 12.5px;
   font-weight: 600;
   color: var(--ink-2);
@@ -190,6 +242,8 @@ onMounted(() => { void load() })
 .form-row.foot {
   justify-content: flex-end;
 }
+.act.danger { color: var(--terra-soft) }
+#ocr-remove-note { flex-basis: 100% }
 .form-error {
   font-size: 12px;
   color: var(--terra-soft);
@@ -227,7 +281,8 @@ onMounted(() => { void load() })
 }
 .act {
   flex: none;
-  font-size: 11.5px;
+  min-height: 30px;
+  font-size: 12px;
   color: var(--amber-soft);
   border: 1px solid var(--line-2);
   border-radius: var(--radius-s);
@@ -236,6 +291,11 @@ onMounted(() => { void load() })
 .act:hover {
   border-color: var(--line-hover);
 }
+.act:focus-visible, .t-input:focus-visible {
+  outline: 2px solid var(--amber);
+  outline-offset: 2px;
+}
+#ocr-save { background: var(--amber-wash); border-color: var(--amber-border); font-weight: 600 }
 .act:disabled {
   opacity: var(--ctl-disabled-opacity, 0.5);
   cursor: default;

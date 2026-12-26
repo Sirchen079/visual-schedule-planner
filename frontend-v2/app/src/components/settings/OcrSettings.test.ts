@@ -29,7 +29,7 @@ function stubBackend(getPayload: OcrConfig): void {
     if (url.includes('/api/settings/ocr')) {
       if (method === 'PUT') {
         const { api_key, ...rest } = body ?? {}
-        return jsonResponse({ ...rest, has_api_key: putHasApiKey || api_key !== undefined })
+        return jsonResponse({ ...rest, has_api_key: api_key === undefined ? putHasApiKey : !!api_key })
       }
       return jsonResponse(getPayload)
     }
@@ -143,6 +143,46 @@ describe('OcrSettings 组件（jsdom）：key 保留语义', () => {
     await flush()
     await nextTick()
     expect(root.textContent).toContain('尚未配置 API Key，扫描页暂时无法识别')
+  })
+
+  it('换地址时聚焦密钥，补填前不提交，保存成功后清空输入框', async () => {
+    const root = await mountComponent()
+    const key = input(root, 'ocr-api-key')
+    setInput(input(root, 'ocr-base-url'), 'https://next.example/v1')
+    button(root, '保存').click()
+    await nextTick()
+    expect(writes).toHaveLength(0)
+    expect(document.activeElement).toBe(key)
+    expect(key.placeholder).not.toContain('留空')
+    expect(key.getAttribute('aria-invalid')).toBe('true')
+    setInput(key, '  new-key ')
+    button(root, '保存').click()
+    await flush()
+    expect(writes[0].body).toEqual({ base_url: 'https://next.example/v1', model: CONFIGURED.model, api_key: 'new-key' })
+    expect(key.value).toBe('')
+    expect(key.getAttribute('aria-invalid')).toBe('false')
+  })
+
+  it('移除可取消，只清除原配置密钥，保留表单中尚未提交的地址和模型', async () => {
+    const root = await mountComponent()
+    setInput(input(root, 'ocr-base-url'), 'https://draft.example/v1')
+    setInput(input(root, 'ocr-model'), 'draft')
+    button(root, '移除密钥').click()
+    await flush()
+    expect(document.activeElement).toBe(button(root, '取消'))
+    button(root, '取消').click()
+    await flush()
+    expect(writes).toHaveLength(0)
+    button(root, '移除密钥').click()
+    await nextTick()
+    button(root, '确认移除').click()
+    await flush()
+    expect(writes).toHaveLength(1)
+    expect(writes[0].body).toEqual({ base_url: CONFIGURED.base_url, model: CONFIGURED.model, api_key: '' })
+    expect(root.textContent).toContain('已移除本机密钥')
+    expect(input(root, 'ocr-base-url').value).toBe('https://draft.example/v1')
+    expect(input(root, 'ocr-model').value).toBe('draft')
+    expect(document.activeElement).toBe(input(root, 'ocr-api-key'))
   })
 
   it('加载失败：DomainState 错误态 + 重试', async () => {

@@ -27,7 +27,7 @@ import OcrSettings from '../components/settings/OcrSettings.vue'
 import SkillImport from '../components/settings/SkillImport.vue'
 import { useModelCatalog } from '../composables/useModelCatalog'
 import type { AiConfigInfo, InputModality, ReasoningEffort } from '../api/settings'
-import { getSkill, getSkillResource, type SkillDetail, type SkillResourceRead } from '../api/settings'
+import { getSkill, getSkillResource, sameBaseUrl, type SkillDetail, type SkillResourceRead } from '../api/settings'
 import DomainState from '../components/domain/DomainState.vue'
 import { useRunStore } from '../stores/run'
 import { AUTONOMY_DESC, AUTONOMY_LABELS, useSettingsStore, type Autonomy } from '../stores/settings'
@@ -322,6 +322,35 @@ function toggleTools(s: MCPServerInfo): void {
 
 /* ---- AI 配置添加 / 编辑：能力由用户确认，不从模型名称推断 ---- */
 const configFormOpen = ref(false)
+const confirmingConfigDelete = ref<number | null>(null)
+const configBusy = computed(() => settings.savingConfig || settings.busyConfigs.length > 0)
+const configKeyInput = ref<HTMLInputElement>()
+const configModelInput = ref<HTMLInputElement>()
+const configAddButton = ref<HTMLButtonElement>()
+watch(active, () => { confirmingConfigDelete.value = null })
+
+function confirmDeleteConfig(id: number) {
+  confirmingConfigDelete.value = id
+  void nextTick(() => document.getElementById('cancel-delete-config')?.focus())
+}
+function cancelDeleteConfig(id: number) {
+  confirmingConfigDelete.value = null
+  void nextTick(() => document.getElementById(`delete-config-${id}`)?.focus())
+}
+async function deleteConfig(id: number) {
+  if (await settings.removeConfig(id)) {
+    confirmingConfigDelete.value = null
+    await nextTick()
+    configAddButton.value?.focus()
+  }
+}
+async function toggleConfig(c: AiConfigInfo) {
+  confirmingConfigDelete.value = null
+  await settings.enableConfig(c.id, !c.enabled)
+  await nextTick()
+  const target = document.getElementById(`toggle-config-${c.id}`) ?? document.getElementById(`edit-config-${c.id}`)
+  target?.focus()
+}
 const configEdit = ref<AiConfigInfo | null>(null)
 const configName = ref('')
 const configModel = ref('')
@@ -339,8 +368,13 @@ const configInputModalities = ref<InputModality[]>(['text'])
 const configFormError = ref<string | null>(null)
 const configConnectionChanged = computed(() => !!configEdit.value && (
   configProtocol.value !== configEdit.value.provider_kind ||
-  configBaseUrl.value.trim() !== (configEdit.value.base_url ?? '').trim()
+  !sameBaseUrl(configBaseUrl.value, configEdit.value.base_url)
 ))
+const configNeedsKey = computed(() => configEdit.value?.has_api_key && configConnectionChanged.value && !configApiKey.value.trim())
+const keyChangeMessage = '服务地址或接口格式已更改，请填写新服务的 API 密钥。'
+watch(configNeedsKey, needed => {
+  if (!needed && configFormError.value === keyChangeMessage) configFormError.value = null
+})
 
 const catalog = useModelCatalog(configBaseUrl, configApiKey, configProtocol, () => configEdit.value?.id)
 const catalogModels = catalog.models, catalogLoading = catalog.loading, catalogError = catalog.error, catalogLoaded = catalog.loaded, catalogTruncated = catalog.truncated
@@ -348,7 +382,8 @@ watch(configFormOpen, open => { if (!open) catalog.clear() }, { flush: 'sync' })
 async function discoverModels(): Promise<void> {
   catalog.clear()
   if (configConnectionChanged.value && !configApiKey.value.trim()) {
-    catalogError.value = '接口格式或地址已更改，请填写该服务的 Key 后再获取模型列表。'
+    catalogError.value = keyChangeMessage
+    configKeyInput.value?.focus()
     return
   }
   await catalog.discover()
@@ -373,10 +408,12 @@ function resetConfigFields(c: AiConfigInfo | null): void {
 }
 const configNameInput = ref<HTMLInputElement>()
 function showConfigForm() {
+  confirmingConfigDelete.value = null
   configFormOpen.value = true
   void nextTick(() => {
     if (scrollArea.value) scrollArea.value.scrollTop = 0
-    configNameInput.value?.focus({ preventScroll: true })
+    if (configEdit.value?.has_api_key === false) configKeyInput.value?.focus()
+    else configNameInput.value?.focus({ preventScroll: true })
   })
 }
 function openConfigCreate(): void {
@@ -387,9 +424,17 @@ function openConfigEdit(c: AiConfigInfo): void {
   resetConfigFields(c)
   showConfigForm()
 }
-function closeConfigForm(): void {
+function closeConfigForm(savedId?: number): void {
+  const rowId = savedId ?? configEdit.value?.id
   configFormOpen.value = false
   resetConfigFields(null)
+  void nextTick(() => {
+    const row = settings.configs?.find(c => c.id === rowId)
+    const action = savedId && row?.has_api_key && !row.enabled ? 'toggle' : 'edit'
+    const target = row && document.getElementById(`${action}-config-${row.id}`)
+    if (target) target.focus()
+    else configAddButton.value?.focus()
+  })
 }
 const MODALITY_LABELS: Record<InputModality, string> = { text: '文本', image: '图片', audio: '音频', video: '视频' }
 const EFFORT_LABELS: Record<ReasoningEffort, string> = { none: '关闭', minimal: '极低', low: '低', medium: '中', high: '高', xhigh: '很高', max: '最高' }
@@ -406,7 +451,12 @@ async function submitConfigForm(): Promise<void> {
   if (settings.savingConfig) return
   configFormError.value = null
   const name = configName.value.trim(), model = configModel.value.trim()
-  if (!name || !model) { configFormError.value = '名称与模型必填'; return }
+  if (!name || !model) {
+    configFormError.value = name ? '请填写模型名称' : '请填写配置名称'
+    const field = name ? configModelInput : configNameInput
+    field.value?.focus()
+    return
+  }
   let contextWindow: number | null, maxOutputTokens: number | null
   try {
     contextWindow = parseTokenLimit(configContextWindow.value, '上下文窗口', 1024, 10_000_000)
@@ -416,6 +466,11 @@ async function submitConfigForm(): Promise<void> {
     if (!configInputModalities.value.includes('text')) throw new Error('AI 助手需要文本输入，必须保留文本。')
   } catch (e) {
     configFormError.value = e instanceof Error ? e.message : '请检查模型能力设置。'
+    return
+  }
+  if (configNeedsKey.value) {
+    configFormError.value = keyChangeMessage
+    configKeyInput.value?.focus()
     return
   }
   const original = configEdit.value
@@ -430,8 +485,12 @@ async function submitConfigForm(): Promise<void> {
     // PUT 为完整 ConfigBody；保持不在此表单编辑的价格与请求限制。
     ...(original ? { price_input: original.price_input ?? 0, price_output: original.price_output ?? 0, request_limit: original.request_limit ?? 30 } : {}),
   }
-  const ok = original ? await settings.saveConfig(original.id, body) : await settings.addConfig(body)
-  if (ok) closeConfigForm()
+  if (original) {
+    if (await settings.saveConfig(original.id, body)) closeConfigForm(original.id)
+  } else {
+    const id = await settings.addConfig(body)
+    if (id !== null) closeConfigForm(id)
+  }
 }
 
 /* ---- 技能添加表单与删除两段确认 ---- */
@@ -872,7 +931,7 @@ const AUTONOMY_TIERS: Autonomy[] = ['standard', 'careful']
       </section>
 
       <!-- 扫描件 OCR（资料库扫描页 PDF 的识别模型） -->
-      <OcrSettings v-show="active === 'ocr'" />
+      <OcrSettings v-show="active === 'ocr'" :active="active === 'ocr'" />
 
       <!-- AI 配置 -->
       <section v-show="active === 'configs'" id="settings-configs" class="panel">
@@ -881,8 +940,8 @@ const AUTONOMY_TIERS: Autonomy[] = ['standard', 'careful']
           <button class="api-guide-button" @click="help.openGuide('api')">API 接入教程</button>
           <span class="p-side">
             <span v-if="settings.configs" class="p-count">{{ settings.configs.length }} 个</span>
-            <button class="act" :disabled="settings.savingConfig" @click="configFormOpen ? closeConfigForm() : openConfigCreate()">
-              {{ configFormOpen ? '收起表单' : '添加配置' }}
+            <button ref="configAddButton" class="act" :disabled="configBusy" @click="configFormOpen ? closeConfigForm() : openConfigCreate()">
+              {{ configFormOpen ? '取消编辑' : '添加配置' }}
             </button>
           </span>
         </header>
@@ -900,7 +959,7 @@ const AUTONOMY_TIERS: Autonomy[] = ['standard', 'careful']
         <form v-if="configFormOpen" class="inline-form" @submit.prevent="submitConfigForm">
           <p class="form-title">{{ configEdit ? '编辑 AI 配置' : '添加 AI 配置' }}</p>
           <fieldset class="config-fields" :disabled="settings.savingConfig">
-          <p v-if="configFormError" class="form-error" role="alert">{{ configFormError }}</p>
+          <p v-if="configFormError && configFormError !== keyChangeMessage" class="form-error" role="alert">{{ configFormError }}</p>
           <div class="form-row">
             <span class="f-label">名称</span>
             <input ref="configNameInput" v-model="configName" aria-label="配置名称" class="t-input grow" placeholder="例如：日常助手" />
@@ -916,19 +975,28 @@ const AUTONOMY_TIERS: Autonomy[] = ['standard', 'careful']
           <div class="form-row">
             <span class="f-label">API Key</span>
             <input
+              ref="configKeyInput"
               v-model="configApiKey"
               type="password"
               aria-label="API Key"
+              aria-describedby="config-key-hint"
+              :aria-invalid="configFormError === keyChangeMessage || catalogError === keyChangeMessage"
               autocomplete="new-password"
               class="t-input grow"
-              :placeholder="configEdit?.has_api_key ? '留空保留已保存的 Key' : 'sk-…'"
+              :placeholder="configNeedsKey ? '请填写新服务的 API 密钥' : configEdit?.has_api_key && !configConnectionChanged ? '留空保留已保存的 Key' : 'sk-…'"
             />
           </div>
+          <span id="config-key-hint" class="f-hint" :class="{ 'form-error': configFormError === keyChangeMessage || catalogError === keyChangeMessage }" role="status">
+            <template v-if="configNeedsKey || catalogError === keyChangeMessage">{{ keyChangeMessage }}</template>
+            <template v-else-if="configApiKey.trim()">保存后使用新密钥。获取模型列表不会保存配置。</template>
+            <template v-else-if="configEdit?.has_api_key">留空保留已有密钥，获取模型列表时也会使用它。</template>
+            <template v-else>可先保存配置，填好密钥后再启用。获取模型列表不会保存配置。</template>
+          </span>
           <div class="form-row">
             <button id="fetch-models" type="button" class="act" :disabled="catalogLoading || !configBaseUrl.trim()" @click="discoverModels()">{{ catalogLoading ? '正在获取…' : '获取模型列表' }}</button>
             <span v-if="catalogLoaded" class="f-hint" role="status">{{ catalogModels.length ? `已获取 ${catalogModels.length} 个模型${catalogTruncated ? '（列表已截断）' : ''}` : '服务返回了空列表，可手动填写模型名称。' }}</span>
           </div>
-          <p v-if="catalogError" class="form-error" role="alert">{{ catalogError }}</p>
+          <p v-if="catalogError && catalogError !== keyChangeMessage" class="form-error" role="alert">{{ catalogError }}</p>
           <div v-if="catalogModels.length" class="form-row">
             <label for="available-models" class="f-label">可用模型</label>
             <select id="available-models" v-model="configModel" class="t-input grow">
@@ -939,10 +1007,8 @@ const AUTONOMY_TIERS: Autonomy[] = ['standard', 'careful']
           </div>
           <div class="form-row">
             <span class="f-label">模型名称</span>
-            <input v-model="configModel" aria-label="模型名称" class="t-input grow" placeholder="从列表选择，或手动填写" />
+            <input ref="configModelInput" v-model="configModel" aria-label="模型名称" class="t-input grow" placeholder="从列表选择，或手动填写" />
           </div>
-          <span class="f-hint">{{ configEdit ? 'Key 留空会保留已保存的密钥，填写新 Key 则替换。' : 'Key 仅在添加配置时保存，之后不再回显。' }} 获取模型列表不会保存配置。</span>
-          <span v-if="configEdit && !configApiKey.trim()" class="f-hint">{{ configConnectionChanged ? '接口格式或地址已更改，获取列表前请填写该服务的 Key。' : configEdit.has_api_key ? '获取列表将使用此配置已保存的 Key。' : '此配置尚未保存 Key，可填写后获取模型列表。' }}</span>
           <ModelCapabilities :provider-kind="configProtocol" v-model:reasoning-effort="configReasoningEffort" v-model:context-window="configContextWindow" v-model:max-output-tokens="configMaxOutputTokens" v-model:input-modalities="configInputModalities" />
           <details class="cache-settings">
             <summary>缓存与消费 · 默认即可，使用中转服务时可调整</summary>
@@ -963,28 +1029,37 @@ const AUTONOMY_TIERS: Autonomy[] = ['standard', 'careful']
         </form>
 
         <ul v-if="settings.configs && settings.configs.length > 0" class="items">
-          <li v-for="c in settings.configs" :key="c.id" class="item">
+          <li v-for="c in settings.configs" :key="c.id" class="item config-row"
+              @keydown.esc="confirmingConfigDelete === c.id && !configBusy && cancelDeleteConfig(c.id)">
             <div class="it-main">
               <span class="it-name">
                 {{ c.name }}
-                <span v-if="c.enabled" class="badge" data-tone="ok">启用中</span>
+                <span v-if="c.has_api_key === false" class="badge">待填密钥</span>
+                <span v-else-if="c.enabled" class="badge" data-tone="ok">启用中</span>
               </span>
-              <span class="it-meta">{{ c.provider_kind }} · {{ c.model }} · {{ c.base_url || '—' }}</span>
+              <span class="it-meta wrap">{{ c.provider_kind }} · {{ c.model }} · {{ c.base_url || '默认地址' }}</span>
               <span class="it-meta wrap">{{ configCapabilitySummary(c) }}</span>
             </div>
-            <button class="act" :disabled="settings.savingConfig || settings.busyConfigs.includes(c.id)" :aria-label="`编辑配置 ${c.name}`" @click="openConfigEdit(c)">编辑</button>
-            <button
-              v-if="!c.enabled"
-              class="act"
-              :disabled="settings.savingConfig || settings.busyConfigs.includes(c.id)"
-              @click="settings.enableConfig(c.id)"
-            >
-              {{ settings.busyConfigs.includes(c.id) ? '启用中…' : '启用' }}
-            </button>
+            <template v-if="confirmingConfigDelete === c.id">
+              <span id="config-delete-note" class="f-hint" role="alert">删除「{{ c.name }}」{{ c.has_api_key ? '及本机保存的密钥' : '' }}？历史对话和用量记录会保留。</span>
+              <div class="it-acts">
+                <button id="cancel-delete-config" class="act" aria-describedby="config-delete-note" :disabled="configBusy" @click="cancelDeleteConfig(c.id)">取消</button>
+                <button class="act danger" :disabled="configBusy" @click="deleteConfig(c.id)">{{ configBusy ? '删除中…' : '确认删除' }}</button>
+              </div>
+            </template>
+            <div v-else class="it-acts">
+              <button :id="`edit-config-${c.id}`" class="act" :disabled="configFormOpen || configBusy" :aria-label="`${c.has_api_key === false ? '填写密钥' : '编辑配置'} ${c.name}`" @click="openConfigEdit(c)">{{ c.has_api_key === false ? '填写密钥' : '编辑' }}</button>
+              <button v-if="c.enabled || c.has_api_key !== false" :id="`toggle-config-${c.id}`" class="act" :class="{ 'config-enable': !c.enabled }"
+                      :disabled="configFormOpen || configBusy" :aria-label="`${c.enabled ? '停用' : '启用'}配置 ${c.name}`"
+                      @click="toggleConfig(c)">
+                {{ c.enabled ? '停用' : '启用' }}
+              </button>
+              <button :id="`delete-config-${c.id}`" class="act danger" :disabled="configFormOpen || configBusy" :aria-label="`删除配置 ${c.name}`" @click="confirmDeleteConfig(c.id)">删除</button>
+            </div>
           </li>
         </ul>
-        <span class="f-hint">
-          同一时刻只有一个配置生效，启用新的会自动停用上一个。编辑已启用的配置后，后续请求使用新设置。
+        <span v-if="settings.configs?.length" class="f-hint">
+          启用新配置会自动停用上一个。停用保留配置和密钥，后续请求不再使用它。
         </span>
       </section>
 
@@ -1388,6 +1463,20 @@ const AUTONOMY_TIERS: Autonomy[] = ['standard', 'careful']
   align-items: stretch;
   gap: 8px;
 }
+.config-row {
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+.config-row .it-main { flex: 1 1 220px }
+.config-row .it-acts { margin-left: auto }
+#settings-configs .act { min-height: 30px; font-size: 12px }
+#settings-configs .act:focus-visible, #settings-configs .t-input:focus-visible {
+  outline: 2px solid var(--amber);
+  outline-offset: 2px;
+}
+#settings-configs .config-enable { background: var(--amber-wash); border-color: var(--amber-border); font-weight: 600 }
+#settings-configs .form-row > .f-label:first-child { min-width: 72px }
+#config-delete-note { flex-basis: 100% }
 .item-row {
   display: flex;
   align-items: center;

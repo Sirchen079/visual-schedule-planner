@@ -8,7 +8,7 @@ from pathlib import Path
 
 from zhishi.agent.events import schema_union
 
-CONTRACTS = Path("docs/contracts")
+CONTRACTS = Path(__file__).resolve().parents[1] / "docs" / "contracts"
 
 # ---- TypeScript 原生生成 ----
 
@@ -94,21 +94,16 @@ def _strip_leaked_sse_media_type(spec: dict) -> None:
                     content.pop("text/event-stream", None)
 
 
-def export_openapi() -> Path | None:
-    try:
-        import tempfile
-        from zhishi.server.app import create_app
-        import json as _json
-        with tempfile.TemporaryDirectory() as td:
-            app = create_app(data_dir=Path(td))
-            spec = app.openapi()
-            _strip_leaked_sse_media_type(spec)
-            out = CONTRACTS / "openapi.json"
-            out.write_text(_json.dumps(spec, ensure_ascii=False, indent=2), encoding="utf-8")
-            return out
-    except Exception as exc:  # noqa: BLE001
-        print(f"WARN: OpenAPI 快照失败: {exc}")
-        return None
+def export_openapi() -> Path:
+    import tempfile
+    from zhishi.server.app import create_app
+    with tempfile.TemporaryDirectory() as td:
+        app = create_app(data_dir=Path(td))
+        spec = app.openapi()
+        _strip_leaked_sse_media_type(spec)
+        out = CONTRACTS / "openapi.json"
+        out.write_text(json.dumps(spec, ensure_ascii=False, indent=2), encoding="utf-8")
+        return out
 
 
 def main() -> None:
@@ -118,9 +113,7 @@ def main() -> None:
                            encoding="utf-8")
     print(f"written: {schema_path}")
     print(f"written: {export_typescript()}")
-    api = export_openapi()
-    if api:
-        print(f"written: {api}")
+    print(f"written: {export_openapi()}")
 
 
 if __name__ == "__main__":

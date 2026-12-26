@@ -1364,7 +1364,11 @@ export interface paths {
         /** Update Config */
         put: operations["update_config_ai_configs__cid__put"];
         post?: never;
-        delete?: never;
+        /**
+         * Delete Config
+         * @description 删除本机配置与对应密钥，保留已发生的用量和会话。
+         */
+        delete: operations["delete_config_ai_configs__cid__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1381,6 +1385,23 @@ export interface paths {
         put?: never;
         /** Enable Config */
         post: operations["enable_config_ai_configs__cid__enable_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ai/configs/{cid}/disable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Disable Config */
+        post: operations["disable_config_ai_configs__cid__disable_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -10039,7 +10060,67 @@ export interface operations {
             };
         };
     };
+    delete_config_ai_configs__cid__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cid: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     enable_config_ai_configs__cid__enable_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cid: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EnableOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    disable_config_ai_configs__cid__disable_post: {
         parameters: {
             query?: never;
             header?: never;

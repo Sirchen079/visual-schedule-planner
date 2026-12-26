@@ -8,7 +8,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from zhishi.agent.permissions import DAY_WRITES, grant_available
@@ -18,7 +18,7 @@ from zhishi.agent.providers import ReasoningEffort, PromptCacheMode, validate_re
 from zhishi.agent.runtime import AgentRuntime
 from zhishi.agent.cache_metrics import CacheStats, cache_stats
 from zhishi.adapters.model_catalog import ModelCatalogRequest, ModelCatalogResponse
-from zhishi.domain.models import AIConfig, AIConversation, AIMessage
+from zhishi.domain.models import AIConfig, AIConversation, AIMessage, AIUsageLog
 
 
 class EventStreamResponse(StreamingResponse):
@@ -660,6 +660,7 @@ async def _start_run(app, *, message: str, conversation_id: int | None,
                                            run_id=run_id, cancel_token=token,
                                            steer_queue=_steer_queues(app).get(conversation_id),
                                            usage_meta={"config_id": cfg.id,
+                                                       "config_created_at": cfg.created_at,
                                                        "provider": cfg.provider_kind,
                                                        "model": cfg.model}), db)
     return await _stream_response(aiter, app, run_id, conversation_id, model=model)
@@ -764,7 +765,7 @@ class ConfigBody(BaseModel):
     provider_kind: Literal['openai_compat', 'openai_responses', 'anthropic'] = 'openai_compat'
     model: str
     base_url: str | None = None
-    api_key: str | None = None             # 传空=不变（keyring 引用不变）
+    api_key: str | None = None             # 同一地址和协议下留空保留原密钥
     price_input: float = 0.0
     price_output: float = 0.0
     request_limit: int = 30
@@ -778,6 +779,8 @@ class ConfigBody(BaseModel):
 
     @model_validator(mode='after')
     def _capabilities(self):
+        self.base_url = (self.base_url or '').strip() or None
+        self.api_key = (self.api_key or '').strip() or None
         validate_reasoning_effort(self.provider_kind, self.reasoning_effort)
         validate_prompt_cache(self.provider_kind, self.prompt_cache_mode, self.prompt_cache_ttl)
         if 'text' not in self.input_modalities:
@@ -796,6 +799,11 @@ class ConfigBody(BaseModel):
         return v if v > 0 else 30
 
 
+def _same_connection(row: AIConfig, provider: str, url: str | None) -> bool:
+    return (row.provider_kind == provider
+            and (row.base_url or '').strip().rstrip('/') == (url or '').strip().rstrip('/'))
+
+
 @router.post('/configs/models', response_model=ModelCatalogResponse)
 def list_available_models(body: ModelCatalogRequest, db: Session = Depends(get_db)):
     from zhishi.adapters.model_catalog import CatalogError, discover_models
@@ -803,8 +811,7 @@ def list_available_models(body: ModelCatalogRequest, db: Session = Depends(get_d
         row = db.get(AIConfig, body.config_id)
         if row is None:
             raise HTTPException(404, 'AI 配置不存在')
-        if (row.provider_kind != body.provider_kind
-                or (row.base_url or '').rstrip('/') != body.base_url.rstrip('/')):
+        if not _same_connection(row, body.provider_kind, body.base_url):
             raise HTTPException(400, '地址或协议已改变，请重新填写 API key 后获取模型列表')
         from zhishi.agent.providers import resolve_api_key
         body = body.model_copy(update={'api_key': SecretStr(resolve_api_key(row.api_key_ref) or '')})
@@ -816,6 +823,7 @@ def list_available_models(body: ModelCatalogRequest, db: Session = Depends(get_d
 
 @router.get("/configs", response_model=list[ConfigOut])
 def list_configs(db: Session = Depends(get_db)):
+    from zhishi.agent.providers import resolve_api_key
     rows = db.scalars(select(AIConfig).order_by(AIConfig.id)).all()
     return [{"id": r.id, "name": r.name, "provider_kind": r.provider_kind,
              "model": r.model, "base_url": r.base_url, "enabled": r.enabled,
@@ -823,7 +831,7 @@ def list_configs(db: Session = Depends(get_db)):
              "reasoning_effort": r.reasoning_effort,
              "prompt_cache_mode": r.prompt_cache_mode, "prompt_cache_ttl": r.prompt_cache_ttl,
              "prompt_cache_key": r.prompt_cache_key,
-             "input_modalities": _config_modalities(r), "has_api_key": bool(r.api_key_ref),
+             "input_modalities": _config_modalities(r), "has_api_key": bool(resolve_api_key(r.api_key_ref)),
              "request_limit": r.request_limit, "price_input": r.price_input,
              "price_output": r.price_output} for r in rows]
 
@@ -838,14 +846,22 @@ def _config_modalities(row) -> list[str]:
     return ['text']
 
 
+def _save_config_key(key: str) -> str:
+    from zhishi.infra import secrets
+    ref = f'ai-config-{uuid.uuid4().hex}'
+    try:
+        secrets.store_api_key(ref, key)
+    except Exception:
+        raise HTTPException(500, '密钥保存失败，请检查系统凭据库后重试。') from None
+    return ref
+
+
 @router.post("/configs", status_code=201, response_model=CreatedOut)
 def create_config(body: ConfigBody, db: Session = Depends(get_db)):
     from zhishi.infra import secrets
-    ref = f"ai-config-{uuid.uuid4().hex[:8]}"
-    if body.api_key:
-        secrets.store_api_key(ref, body.api_key)
+    ref = _save_config_key(body.api_key) if body.api_key else ''
     row = AIConfig(name=body.name, provider_kind=body.provider_kind, model=body.model,
-                   base_url=body.base_url, api_key_ref=ref if body.api_key else "",
+                   base_url=body.base_url, api_key_ref=ref,
                    price_input=body.price_input, price_output=body.price_output,
                    request_limit=body.request_limit, context_window=body.context_window,
                    max_output_tokens=body.max_output_tokens,
@@ -866,19 +882,21 @@ def create_config(body: ConfigBody, db: Session = Depends(get_db)):
 @router.put('/configs/{cid}', response_model=ConfigOut)
 def update_config(cid: int, body: ConfigBody, db: Session = Depends(get_db)):
     from zhishi.infra import secrets
+    db.connection().exec_driver_sql('BEGIN IMMEDIATE')
     row = db.get(AIConfig, cid)
     if row is None:
         raise HTTPException(404, 'AI 配置不存在')
     old_ref = row.api_key_ref
-    new_ref = f'ai-config-{uuid.uuid4().hex}' if body.api_key else None
-    if new_ref:
-        secrets.store_api_key(new_ref, body.api_key)
+    changed = not _same_connection(row, body.provider_kind, body.base_url)
+    if changed and old_ref and not body.api_key and secrets.load_api_key(old_ref):
+        raise HTTPException(400, '服务地址或接口格式已更改，请填写新服务的 API 密钥。')
+    new_ref = _save_config_key(body.api_key) if body.api_key else None
     try:
         for key, value in body.model_dump(exclude={'api_key', 'input_modalities'}).items():
             setattr(row, key, value)
         row.input_modalities_json = json.dumps(body.input_modalities)
-        if new_ref:
-            row.api_key_ref = new_ref
+        if changed or new_ref:
+            row.api_key_ref = new_ref or ''
         db.commit()
     except Exception:
         db.rollback()
@@ -890,16 +908,40 @@ def update_config(cid: int, body: ConfigBody, db: Session = Depends(get_db)):
     return next(item for item in list_configs(db) if item['id'] == cid)
 
 
+def _set_config_enabled(db: Session, cid: int, enabled: bool) -> EnableOut:
+    result = db.execute(update(AIConfig).where(AIConfig.id == cid).values(enabled=enabled))
+    if not result.rowcount:
+        raise HTTPException(404, "AI 配置不存在")
+    if enabled:
+        db.execute(update(AIConfig).where(AIConfig.id != cid, AIConfig.enabled.is_(True)).values(enabled=False))
+    db.commit()
+    return EnableOut(enabled=enabled)
+
+
 @router.post("/configs/{cid}/enable", response_model=EnableOut)
 def enable_config(cid: int, db: Session = Depends(get_db)):
-    # 无效 ID 先 404——否则会把原启用配置全部关闭，AI 功能整体瘫痪
-    target = db.get(AIConfig, cid)
-    if target is None:
+    return _set_config_enabled(db, cid, True)
+
+
+@router.post("/configs/{cid}/disable", response_model=EnableOut)
+def disable_config(cid: int, db: Session = Depends(get_db)):
+    return _set_config_enabled(db, cid, False)
+
+
+@router.delete("/configs/{cid}", status_code=204)
+def delete_config(cid: int, db: Session = Depends(get_db)) -> None:
+    """删除本机配置与对应密钥，保留已发生的用量和会话。"""
+    from zhishi.infra import secrets
+    db.connection().exec_driver_sql('BEGIN IMMEDIATE')
+    row = db.get(AIConfig, cid)
+    if row is None:
         raise HTTPException(404, "AI 配置不存在")
-    for row in db.scalars(select(AIConfig)).all():
-        row.enabled = (row.id == cid)
+    ref = row.api_key_ref
+    db.execute(update(AIUsageLog).where(AIUsageLog.config_id == cid).values(config_id=None))
+    db.delete(row)
     db.commit()
-    return EnableOut(ok=True)
+    if ref:
+        secrets.delete_api_key(ref)
 
 
 @router.post("/runs/{run_id}/cancel", response_model=CancelOut)
@@ -1178,6 +1220,7 @@ async def resume_stream(cid: int, request: Request):
                                            history=history, deferred_results=results,
                                            run_id=run_id, cancel_token=token,
                                            usage_meta={"config_id": cfg.id,
+                                                       "config_created_at": cfg.created_at,
                                                        "provider": cfg.provider_kind,
                                                        "model": cfg.model}), db)
     # 恢复轮放行边界：只有本轮回填 ToolApproved 的调用经 ctx.tool_call_approved

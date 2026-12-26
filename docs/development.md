@@ -44,19 +44,24 @@ npm --prefix electron-v2 start
 
 ```powershell
 npm --prefix electron-v2 run dist
+backend-v2/.venv/Scripts/python.exe backend-v2/scripts/check_release.py
 ```
 
 安装包输出到 `electron-v2/dist/zhishi-Setup-<版本>.exe`。构建产物、数据库和密钥不应提交到仓库。
 
-发布新版本时，须将同一次构建生成的安装包、`.blockmap` 和 `latest.yml` 一起上传到相应 GitHub Release，再发布该版本。自动更新检查的是 Release，不是分支提交。开发预览不自动更新，也不携带 GitHub 凭据。
+`check_release.py` 用根目录的 `VERSION` 核对安装包名称、长度和更新清单中的 SHA-512，并逐块核对差分索引。全部通过后在同一目录生成 `SHA256SUMS.txt`。校验失败时先修正构建，重新运行校验。
+
+将同一次构建的安装包、`.blockmap`、`latest.yml` 和 `SHA256SUMS.txt` 上传到相应的 GitHub Release 草稿，逐件比对远端摘要后再发布。自动更新从已发布的 Release 获取版本。开发预览不自动更新。
 
 ### 5. 版本号
 
 `VERSION` 是版本号的唯一事实源；其余声明由校验脚本比对。发版时先改版本号再构建：
 
 ```powershell
-backend-v2/.venv/Scripts/python.exe backend-v2/scripts/check_versions.py --set 2.25.0
+$version = Read-Host '输入发布版本号（X.Y.Z）'
+backend-v2/.venv/Scripts/python.exe backend-v2/scripts/check_versions.py --set $version
 backend-v2/.venv/Scripts/python.exe backend-v2/scripts/export_contracts.py
+node backend-v2/scripts/generate_rest_contract.mjs
 ```
 
 `--set` 会写入 `backend-v2/pyproject.toml`、`backend-v2/src/zhishi/__init__.py`、`electron-v2/package.json`、`electron-v2/package-lock.json` 与三个 README 的版本号；`openapi.json` 属生成物，由 `export_contracts.py` 重新生成。完成后用下一条命令确认十处声明一致：
@@ -84,7 +89,7 @@ npm --prefix frontend-v2/app run dev
 
 打开终端显示的本地地址，通常为 `http://localhost:5173`。Vite 将接口代理到 `127.0.0.1:8421`，保留原 Host，以通过后端的同源校验。不要将开发服务器或后端暴露到公网。
 
-桌面模式使用构建后的后端与前端。修改前端后重新执行前端构建，修改 Python 后重新运行后端构建脚本，再启动 Electron。
+桌面版后端封装了前端静态文件。改动前端后，先构建前端，再运行后端构建脚本，最后启动 Electron。只改动 Python 时，从后端构建开始。
 
 ## 代码结构
 
@@ -122,6 +127,7 @@ npm --prefix electron-v2 test
 | 对话与审批 | 用本地模型替身分别新建、改写、拒绝和批准。手动修改审批中的记录后，旧审批不能覆盖新内容。翻看历史时流式回复不抢滚动位置。 |
 | 窗口与离线使用 | 在窄窗口和宽窗口检查深浅主题、键盘操作、设置分类和教程。未配置模型时也能手动录入，并能离线查看说明。 |
 | 发布文件 | 从同一次构建取安装包、差分索引和更新清单。核对安装包大小与清单中的 SHA-512，生成 SHA256SUMS.txt，上传后比对远端摘要。 |
+| 模型管理 | 用本地服务和测试密钥检查启用、停用、取消删除和确认删除。更换地址或协议后，旧密钥不能用于新服务。移除 OCR 密钥后保留地址和模型，重启后复查。 |
 
 ## 更新接口类型
 
