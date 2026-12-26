@@ -35,8 +35,10 @@ export type IconName =
   | 'bell'
   | 'timer'
   | 'chat'
+  | 'search'
 
 const PATHS: Record<IconName, string> = {
+  search: '<circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/>',
   research: '<path d="M3 4h6a3 3 0 0 1 3 3v14a3 3 0 0 0-3-3H3zM21 4h-6a3 3 0 0 0-3 3v14a3 3 0 0 1 3-3h6z"/><path d="M6 8h3M6 11h3M15 8h3M15 11h3"/>',
   inbox: '<path d="M3 13 6 4h12l3 9v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1Z"/><path d="M3 13h5l2 3h4l2-3h5"/>',
   ledger: '<rect x="3" y="5" width="18" height="15" rx="2"/><path d="M3 8V5a2 2 0 0 1 2-2h13M16 11h5v5h-5a2.5 2.5 0 0 1 0-5Z"/><circle cx="17" cy="13.5" r=".6"/>',

@@ -30,6 +30,7 @@ function makeDeps(): HotkeyControllerDeps {
     notifications: { panelOpen: false, openPanel: vi.fn(), closePanel: vi.fn() },
     isShortcutsOpen: () => false,
     setShortcutsOpen: vi.fn(),
+    openSearch: vi.fn(),
     focusChatInput: vi.fn(),
     reloadRoute: vi.fn(),
   }
@@ -117,7 +118,7 @@ describe('键位数据单源（keymap.ts）', () => {
   })
 })
 
-describe('输入守卫（焦点在 input/textarea 时仅 Esc 与 Ctrl+, 放行）', () => {
+describe('输入守卫（焦点在 input/textarea 时仅 Esc、Ctrl+, 和 Ctrl+K 放行）', () => {
   let deps: HotkeyControllerDeps
   beforeEach(() => {
     deps = makeDeps()
@@ -150,6 +151,29 @@ describe('输入守卫（焦点在 input/textarea 时仅 Esc 与 Ctrl+, 放行�
     const c = createHotkeyController(deps)
     c.handle(ev(',', { ctrlKey: true, target: INPUT }))
     expect(deps.router.push).toHaveBeenCalledWith('/settings')
+  })
+
+  it('Ctrl+K 从编辑区搜索，中文组字、带 Shift 和单独输入 k 时不触发', () => {
+    const c = createHotkeyController(deps)
+    const preventDefault = vi.fn()
+    c.handle({ ...ev('k', { ctrlKey: true, target: TEXTAREA }), preventDefault })
+    c.handle(ev('k', { ctrlKey: true, target: INPUT, isComposing: true }))
+    c.handle(ev('K', { ctrlKey: true, shiftKey: true }))
+    c.handle(ev('k', { target: INPUT }))
+    expect(preventDefault).toHaveBeenCalledOnce()
+    expect(deps.openSearch).toHaveBeenCalledOnce()
+  })
+
+  it('查看快捷键时不开始或结束计时，不处理审批和导航', () => {
+    wireOverlay(deps).set(true)
+    deps.focus.isRunning = true
+    deps.run.pendingApproval = { actionId: 1, outcome: null }
+    const c = createHotkeyController(deps)
+    for (const key of ['f', 'y', 'n', 'g', 'j']) c.handle(ev(key))
+    expect(deps.focus.stop).not.toHaveBeenCalled()
+    expect(deps.run.approve).not.toHaveBeenCalled()
+    expect(deps.run.reject).not.toHaveBeenCalled()
+    expect(deps.router.push).not.toHaveBeenCalled()
   })
 })
 
@@ -229,12 +253,21 @@ describe('g 前缀窗（800ms，超时/错键作废）', () => {
   })
 
   it('窗内的 Esc 按「错键」处理：只作废 g 窗，不分层关闭', () => {
+    deps.notifications.panelOpen = true
+    const c = createHotkeyController(deps)
+    c.handle(ev('g'))
+    c.handle(ev('Escape'))
+    expect(deps.notifications.closePanel).not.toHaveBeenCalled()
+    c.handle(ev('Escape'))
+    expect(deps.notifications.closePanel).toHaveBeenCalledOnce()
+  })
+  it('看快捷键时按 g 不开始导航，Esc 直接关闭速查', () => {
     const overlay = wireOverlay(deps)
     overlay.set(true)
     const c = createHotkeyController(deps)
     c.handle(ev('g'))
     c.handle(ev('Escape'))
-    expect(overlay.get()).toBe(true) // 浮层未被关：该 Esc 被序列窗吞掉
+    expect(overlay.get()).toBe(false)
   })
 
   it('dispose 清理 g 窗定时器（不泄漏）', async () => {

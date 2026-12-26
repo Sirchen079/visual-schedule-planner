@@ -7,9 +7,9 @@
  *   failed 提供「重新解析」（POST reparse）；OCR 未配置时提示去设置
  * - run done 后由壳层自动刷新（App.vue 接线，覆盖 AI bulk_delete_files/import_web_resources）
  */
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import AppIcon from '../components/AppIcon.vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import MaterialReader from '../components/MaterialReader.vue'
 import MaterialSearch from '../components/MaterialSearch.vue'
 import { materialTarget } from '../api/materials'
@@ -19,10 +19,22 @@ import { humanSize, mdStatusLabel, parseStatusLabel, useLibraryStore } from '../
 
 const library = useLibraryStore()
 const route = useRoute()
+const router = useRouter()
+const located = computed(() => Number(route.query.item) || null)
+const rows = ref<HTMLElement>()
+// 从全局搜索定位文件行。链接、未解析的扫描件和备注也可以直接查看。
+watch(located, async id => {
+  if (!id) return
+  await library.load('')
+  if (located.value !== id) return
+  await nextTick()
+  const row = rows.value?.querySelector<HTMLElement>('.row[aria-current]')
+  row?.focus({ preventScroll: true })
+  row?.scrollIntoView({ block: 'center' })
+}, { immediate: true })
 const selectedFile = computed(() => Number(route.query.file) > 0 ? Number(route.query.file) : undefined)
 const selectedPart = computed(() => Math.max(1, Number(route.query.part) || 1))
 const selectedRevision = computed(() => typeof route.query.revision === 'string' ? route.query.revision : undefined)
-const search = ref(library.query)
 /** 行内备注编辑态：fileId → 草稿 */
 const editingNotes = ref<number | null>(null)
 const notesDraft = ref('')
@@ -52,8 +64,7 @@ function startEdit(fileId: number, notes: string): void {
 }
 
 async function saveNotes(fileId: number): Promise<void> {
-  await library.saveNotes(fileId, notesDraft.value)
-  editingNotes.value = null
+  if (await library.saveNotes(fileId, notesDraft.value)) editingNotes.value = null
 }
 
 /** 隐藏的文件选择器（样式自绘按钮触发） */
@@ -69,16 +80,17 @@ async function onPicked(ev: Event): Promise<void> {
   input.value = ''
 }
 
-watch(search, (q, prev) => {
-  if (q !== prev && q !== library.query) void library.load(q)
-})
+function filterFiles(event: Event) {
+  if (located.value) void router.replace('/library')
+  void library.load((event.target as HTMLInputElement).value)
+}
 
 function uploadedLabel(iso: string): string {
   return iso.slice(0, 10)
 }
 
 onMounted(() => {
-  if (library.items === null) void library.load()
+  if (library.items === null && !located.value) void library.load()
   // OCR 配置只用于 failed 行的引导提示；拉不到按未配置处理
   void getOcrConfig().then((c) => { ocr.value = c }).catch(() => { ocr.value = null })
 })
@@ -91,7 +103,7 @@ onUnmounted(() => library.stopAllMdPolling())
     <Teleport defer to="#head-actions">
       <div class="search">
         <input
-          v-model="search"
+          :value="library.query" type="search" @input="filterFiles"
           class="search-in"
           placeholder="搜索资料名…"
           aria-label="搜索资料"
@@ -132,8 +144,9 @@ onUnmounted(() => library.stopAllMdPolling())
       <template v-else>换个关键词试试，或清空搜索看全部。</template>
     </DomainState>
 
-    <ul v-if="library.items && library.items.length > 0" class="rows">
-      <li v-for="f in library.items" :key="f.id" class="row" :data-link="f.resource_type === 'link'">
+    <ul v-if="library.items && library.items.length > 0" ref="rows" class="rows">
+      <li v-for="f in library.items" :key="f.id" class="row" :data-link="f.resource_type === 'link'"
+        :aria-current="located === f.id ? 'true' : undefined" tabindex="-1">
         <div class="badge" :title="f.mime_type">{{ f.resource_type === 'link' ? '链' : '文' }}</div>
 
         <div class="row-main">
@@ -182,7 +195,7 @@ onUnmounted(() => library.stopAllMdPolling())
           </button>
         </div>
 
-        <RouterLink class="read-material" :to="materialTarget(f.id)">阅读 / 检索</RouterLink>
+        <RouterLink class="read-material" aria-current-value="false" :to="materialTarget(f.id)">阅读 / 检索</RouterLink>
         <span class="row-date">{{ uploadedLabel(f.uploaded_at) }}</span>
         <button class="del" :aria-label="`删除 ${f.original_name}`" title="删除（入回收站）" @click="library.remove(f.id)">
           <AppIcon name="x" :size="13" />
@@ -193,7 +206,11 @@ onUnmounted(() => library.stopAllMdPolling())
 </template>
 
 <style scoped>
-.read-material { color:var(--amber); font-size:12px; white-space:nowrap; }
+.read-material { color:var(--amber-soft); font-size:12px; white-space:nowrap; }
+.row[aria-current] { border-color:var(--amber-border); background:var(--amber-wash); }
+.row[aria-current] .row-title-line { flex-wrap:wrap; }
+.row[aria-current] .row-name { white-space:normal; overflow-wrap:anywhere; }
+.row:focus-visible { outline:2px solid var(--amber); outline-offset:2px; }
 .lib-view {
   flex: 1;
   min-height: 0;
@@ -389,6 +406,8 @@ onUnmounted(() => library.stopAllMdPolling())
   align-self: flex-start;
 }
 .notes {
+  max-width: 100%;
+  overflow-wrap: anywhere;
   align-self: flex-start;
   text-align: left;
   font-size: 11.5px;

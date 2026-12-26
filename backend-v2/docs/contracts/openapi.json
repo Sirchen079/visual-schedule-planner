@@ -2699,6 +2699,52 @@
         }
       }
     },
+    "/api/search": {
+      "post": {
+        "tags": [
+          "search"
+        ],
+        "summary": "Search Local",
+        "description": "搜索词放在请求正文中，避免在地址或访问日志中记录。",
+        "operationId": "search_local_api_search_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SearchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/SearchGroup"
+                  },
+                  "type": "array",
+                  "title": "Response Search Local Api Search Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/focus/start": {
       "post": {
         "tags": [
@@ -6381,6 +6427,94 @@
         }
       }
     },
+    "/api/ledger/report": {
+      "post": {
+        "tags": [
+          "ledger"
+        ],
+        "summary": "Report",
+        "operationId": "report_api_ledger_report_post",
+        "parameters": [
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LedgerFilter"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LedgerReport"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ledger/export": {
+      "post": {
+        "tags": [
+          "ledger"
+        ],
+        "summary": "Export",
+        "operationId": "export_api_ledger_export_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LedgerFilter"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/ledger/{entry_id}": {
       "get": {
         "tags": [
@@ -6804,6 +6938,69 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/BillHistory"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/bills/occurrences/{occurrence_id}/matches": {
+      "post": {
+        "tags": [
+          "bills"
+        ],
+        "summary": "Matching Entries",
+        "operationId": "matching_entries_api_bills_occurrences__occurrence_id__matches_post",
+        "parameters": [
+          {
+            "name": "occurrence_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Occurrence Id"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PaymentMatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EntryPage"
                 }
               }
             }
@@ -10454,6 +10651,18 @@
             "type": "integer",
             "title": "Total"
           },
+          "active_pending": {
+            "type": "integer",
+            "title": "Active Pending"
+          },
+          "overdue": {
+            "type": "integer",
+            "title": "Overdue"
+          },
+          "due_today": {
+            "type": "integer",
+            "title": "Due Today"
+          },
           "offset": {
             "type": "integer",
             "title": "Offset"
@@ -10467,6 +10676,9 @@
         "required": [
           "items",
           "total",
+          "active_pending",
+          "overdue",
+          "due_today",
           "offset",
           "limit"
         ],
@@ -10474,11 +10686,6 @@
       },
       "BillPayment": {
         "properties": {
-          "version": {
-            "type": "integer",
-            "minimum": 1.0,
-            "title": "Version"
-          },
           "day": {
             "type": "string",
             "format": "date",
@@ -10503,6 +10710,11 @@
             "maxLength": 80,
             "minLength": 1,
             "title": "Account"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Version"
           },
           "existing_entry_id": {
             "anyOf": [
@@ -10538,10 +10750,10 @@
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "version",
           "day",
           "amount",
-          "account"
+          "account",
+          "version"
         ],
         "title": "BillPayment"
       },
@@ -14773,6 +14985,103 @@
         ],
         "title": "LedgerDraft"
       },
+      "LedgerFilter": {
+        "properties": {
+          "start": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start"
+          },
+          "end": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End"
+          },
+          "currency": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "CNY",
+                  "USD",
+                  "EUR",
+                  "GBP",
+                  "HKD",
+                  "JPY"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Currency"
+          },
+          "account": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Account"
+          },
+          "direction": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "income",
+                  "expense"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Direction"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category"
+          },
+          "query": {
+            "type": "string",
+            "title": "Query",
+            "default": ""
+          },
+          "deleted": {
+            "type": "boolean",
+            "title": "Deleted",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "LedgerFilter"
+      },
       "LedgerProposal-Input": {
         "properties": {
           "kind": {
@@ -14810,6 +15119,34 @@
           "data"
         ],
         "title": "LedgerProposal"
+      },
+      "LedgerReport": {
+        "properties": {
+          "entries": {
+            "$ref": "#/components/schemas/EntryPage"
+          },
+          "currencies": {
+            "items": {
+              "$ref": "#/components/schemas/CurrencyTotal"
+            },
+            "type": "array",
+            "title": "Currencies"
+          },
+          "accounts": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Accounts"
+          }
+        },
+        "type": "object",
+        "required": [
+          "entries",
+          "currencies",
+          "accounts"
+        ],
+        "title": "LedgerReport"
       },
       "LedgerSummary": {
         "properties": {
@@ -14866,6 +15203,62 @@
           "url"
         ],
         "title": "LinkCreate"
+      },
+      "LocalSearchHit": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "field": {
+            "type": "string",
+            "title": "Field",
+            "default": "标题"
+          },
+          "excerpt": {
+            "type": "string",
+            "title": "Excerpt",
+            "default": ""
+          },
+          "detail": {
+            "type": "string",
+            "title": "Detail",
+            "default": ""
+          },
+          "day": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Day"
+          },
+          "clock": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Clock"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "title"
+        ],
+        "title": "LocalSearchHit"
       },
       "MCPEnableBody": {
         "properties": {
@@ -16119,6 +16512,43 @@
           "show_automatically"
         ],
         "title": "OnboardingState"
+      },
+      "PaymentMatch": {
+        "properties": {
+          "day": {
+            "type": "string",
+            "format": "date",
+            "title": "Day"
+          },
+          "amount": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 999999999.99,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "string",
+                "pattern": "^[+]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?$"
+              }
+            ],
+            "title": "Amount"
+          },
+          "account": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Account"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "day",
+          "amount",
+          "account"
+        ],
+        "title": "PaymentMatch"
       },
       "PlanDraft": {
         "properties": {
@@ -17606,6 +18036,40 @@
         ],
         "title": "SearchError"
       },
+      "SearchGroup": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "task",
+              "event",
+              "journal",
+              "file",
+              "project",
+              "chat"
+            ],
+            "title": "Kind"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/LocalSearchHit"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "total",
+          "items"
+        ],
+        "title": "SearchGroup"
+      },
       "SearchHit": {
         "properties": {
           "title": {
@@ -17632,6 +18096,53 @@
           "description"
         ],
         "title": "SearchHit"
+      },
+      "SearchRequest": {
+        "properties": {
+          "query": {
+            "type": "string",
+            "title": "Query"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "task",
+                  "event",
+                  "journal",
+                  "file",
+                  "project",
+                  "chat"
+                ]
+              },
+              {
+                "type": "string",
+                "const": "all"
+              }
+            ],
+            "title": "Scope",
+            "default": "all"
+          },
+          "limit": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "default": 4
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Offset",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "query"
+        ],
+        "title": "SearchRequest"
       },
       "SeriesPreviewOut": {
         "properties": {

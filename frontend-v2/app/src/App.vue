@@ -12,6 +12,7 @@ import AppUpdate from './components/shell/AppUpdate.vue'
 import FocusBar from './components/shell/FocusBar.vue'
 import WelcomeRestNotice from './components/shell/WelcomeRestNotice.vue'
 import ShortcutsOverlay from './components/shell/ShortcutsOverlay.vue'
+import QuickSearch from './components/shell/QuickSearch.vue'
 import { useHelpStore } from './stores/help'
 import { FEATURE_LESSONS, FEATURE_START } from './content/features'
 import { useHotkeys } from './composables/useHotkeys'
@@ -137,6 +138,11 @@ watch(() => route.query.guide, value => {
   void router.replace({ path: route.path, query })
 }, { immediate: true })
 const shortcutsOpen = ref(false)
+const searchOpen = ref(false)
+function openSearch() {
+  notificationsStore.closePanel()
+  searchOpen.value = true
+}
 
 /**
  * c 键聚焦对话输入框：ChatInput 挂载时向本注册表登记 textarea 聚焦函数。
@@ -200,6 +206,7 @@ useHotkeys({
   chatVisible: () => !!chatPanel.value?.approvalVisible() && runStore.conversationId === conversationStore.activeId,
   router,
   routePath: () => route.path,
+  openSearch,
   isShortcutsOpen: () => shortcutsOpen.value,
   setShortcutsOpen: (open) => {
     shortcutsOpen.value = open
@@ -290,6 +297,9 @@ watch(
         <span class="ch-note">{{ headNote }}</span>
         <div class="ch-right">
           <div id="head-actions" class="head-actions" />
+          <button class="search-launcher" aria-label="搜索本机记录" aria-keyshortcuts="Control+k" title="搜索本机记录 (Ctrl+K)" @click="openSearch">
+            <AppIcon name="search" :size="16" /><span>搜索</span><kbd>Ctrl K</kbd>
+          </button>
           <button class="help-launcher" title="使用教程" aria-label="使用教程" @click="help.openGuide()"><AppIcon name="journal" :size="15" /><span>使用教程</span></button>
           <ProjectLink />
           <NotificationBell />
@@ -308,14 +318,16 @@ watch(
 
     <!-- 快捷键速查浮层：? / Ctrl+/ 开关，Esc 或点击背板关闭（均由 useHotkeys 分发） -->
     <ShortcutsOverlay :open="shortcutsOpen" @close="shortcutsOpen = false" />
+    <QuickSearch :open="searchOpen" @close="searchOpen = false" @shortcuts="shortcutsOpen = true" @navigate="chatDrawerOpen = false" />
     <HelpCenter v-if="help.tourOpen || help.guideOpen || help.saveError" />
   </div>
 </template>
 
 <style scoped>
-.help-launcher { display:inline-flex; align-items:center; gap:6px; min-height:32px; padding:5px 10px; border:1px solid var(--line-2); border-radius:7px; color:var(--ink-2); font-size:12px; white-space:nowrap; }
-.help-launcher:hover { background:var(--ink-wash); color:var(--amber-soft); }
-.help-launcher:focus-visible { outline:2px solid var(--amber); outline-offset:2px; }
+.search-launcher, .help-launcher { display:inline-flex; align-items:center; gap:6px; min-height:32px; padding:5px 10px; border:1px solid var(--line-2); border-radius:7px; color:var(--ink-2); font-size:12px; white-space:nowrap; }
+.search-launcher:hover, .help-launcher:hover { background:var(--ink-wash); color:var(--amber-soft); }
+.search-launcher:focus-visible, .help-launcher:focus-visible { outline:2px solid var(--amber); outline-offset:2px; }
+.search-launcher kbd { color:var(--ink-3); margin-left:6px; font:11px var(--mono); }
 .nav-ic:has(.nav-settings-label) { flex-direction:column; gap:2px; height:48px; }
 .nav-settings-label { font-size:10px; line-height:12px; }
 .app-shell {
@@ -502,17 +514,25 @@ watch(
   background: var(--overlay-backdrop);
   z-index: 35;
 }
+@container workspace (max-width: 1159px) {
+  .content-head:has(#calendar-export) .search-launcher kbd { display: none; }
+  .content-head:has(#calendar-export) .ch-note { display: none; }
+}
 @container workspace (max-width: 989px) {
   .project-link { display: none; }
-  .content-head:has(.head-actions:not(:empty)) .ch-note { display: none; }
+  .content-head:has(.head-actions:not(:empty)) .search-launcher kbd { display: none; }
 }
-@container workspace (max-width: 779px) {
+@container workspace (max-width: 809px) {
+  .search-launcher kbd, .content-head:has(.head-actions:not(:empty)) .search-launcher span { display: none; }
+  .search-launcher { padding: 6px 8px; }
   .content-head { gap: 6px 10px; padding: 5px 14px; }
   .ch-right, .head-actions { gap: 4px 8px; }
   .content-head:has(.head-actions:not(:empty)) .help-launcher span { display: none; }
   .content-head:has(.head-actions:not(:empty)) .help-launcher { padding: 6px 8px; }
+  .content-head:has(.head-actions:not(:empty)) .ch-note { display: none; }
 }
 @container workspace (max-width: 550px) {
+  .search-launcher span { display: none; }
   .workspace-foot .storage, .ch-note, .clock, .help-launcher span { display: none; }
   .workspace-foot { padding-inline: 10px; gap: 6px; }
 }

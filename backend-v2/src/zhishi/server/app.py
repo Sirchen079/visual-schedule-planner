@@ -219,10 +219,10 @@ def create_app(data_dir: Path | None = None, port: int | None = None) -> FastAPI
     app.add_middleware(OriginGuardMiddleware,
                        trusted_hosts=[h.strip() for h in _trusted.split(",") if h.strip()])
 
-    from zhishi.server.routes import (tasks, schedule, goals, habits, journal,
+    from zhishi.server.routes import (tasks, schedule, goals, habits, journal, local_search,
                                        focus, library, notifications, stats, settings, ical, ai,
                                         reports, ledger, bills, inbox, research, followups, materials, web_services, vision, ai_sessions, diagnostics, memories, conversation_folders)
-    for module in (tasks, schedule, goals, habits, journal,
+    for module in (tasks, schedule, goals, habits, journal, local_search,
                    focus, library, notifications, stats, settings, ical, ai, reports, ledger, bills, inbox, research, followups, materials, web_services, vision, ai_sessions, diagnostics, memories, conversation_folders):
         app.include_router(module.router)
 

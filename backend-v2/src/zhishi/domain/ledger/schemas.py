@@ -98,3 +98,21 @@ class LedgerSummary(BaseModel):
     start: date
     end: date
     currencies: list[CurrencyTotal]
+
+
+class LedgerFilter(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    start: date | None = None
+    end: date | None = None
+    currency: Currency | None = None
+    account: str | None = None
+    direction: Direction | None = None
+    category: str | None = None
+    query: str = ""
+    deleted: bool = False
+
+
+class LedgerReport(BaseModel):
+    entries: EntryPage
+    currencies: list[CurrencyTotal]
+    accounts: list[str]

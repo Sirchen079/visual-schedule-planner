@@ -12,6 +12,8 @@ def make_engine(db_path: Path) -> Engine:
 
     @event.listens_for(engine, "connect")
     def _set_pragma(dbapi_conn, _record):
+        # SQLite 的 lower 仅支持 ASCII，检索与界面摘要均按 Unicode 转小写。
+        dbapi_conn.create_function("search_lower", 1, lambda s: s.lower() if s else s, deterministic=True)
         cur = dbapi_conn.cursor()
         cur.execute("PRAGMA journal_mode=WAL")
         cur.execute("PRAGMA foreign_keys=ON")

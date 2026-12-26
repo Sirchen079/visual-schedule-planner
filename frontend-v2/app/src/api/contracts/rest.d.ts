@@ -717,6 +717,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Search Local
+         * @description 搜索词放在请求正文中，避免在地址或访问日志中记录。
+         */
+        post: operations["search_local_api_search_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/focus/start": {
         parameters: {
             query?: never;
@@ -1953,6 +1973,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ledger/report": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Report */
+        post: operations["report_api_ledger_report_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ledger/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Export */
+        post: operations["export_api_ledger_export_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ledger/{entry_id}": {
         parameters: {
             query?: never;
@@ -2036,6 +2090,23 @@ export interface paths {
         get: operations["history_api_bills__bill_id__history_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/bills/occurrences/{occurrence_id}/matches": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Matching Entries */
+        post: operations["matching_entries_api_bills_occurrences__occurrence_id__matches_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3218,6 +3289,12 @@ export interface components {
             items: components["schemas"]["BillRead"][];
             /** Total */
             total: number;
+            /** Active Pending */
+            active_pending: number;
+            /** Overdue */
+            overdue: number;
+            /** Due Today */
+            due_today: number;
             /** Offset */
             offset: number;
             /** Limit */
@@ -3225,8 +3302,6 @@ export interface components {
         };
         /** BillPayment */
         BillPayment: {
-            /** Version */
-            version: number;
             /**
              * Day
              * Format: date
@@ -3236,6 +3311,8 @@ export interface components {
             amount: number | string;
             /** Account */
             account: string;
+            /** Version */
+            version: number;
             /** Existing Entry Id */
             existing_entry_id?: number | null;
             /** Source File Id */
@@ -4916,6 +4993,31 @@ export interface components {
              */
             source_excerpt?: "";
         };
+        /** LedgerFilter */
+        LedgerFilter: {
+            /** Start */
+            start?: string | null;
+            /** End */
+            end?: string | null;
+            /** Currency */
+            currency?: ("CNY" | "USD" | "EUR" | "GBP" | "HKD" | "JPY") | null;
+            /** Account */
+            account?: string | null;
+            /** Direction */
+            direction?: ("income" | "expense") | null;
+            /** Category */
+            category?: string | null;
+            /**
+             * Query
+             * @default
+             */
+            query?: string;
+            /**
+             * Deleted
+             * @default false
+             */
+            deleted?: boolean;
+        };
         /** LedgerProposal */
         "LedgerProposal-Input": {
             /**
@@ -4933,6 +5035,14 @@ export interface components {
              */
             kind: "ledger";
             data: components["schemas"]["LedgerDraft-Output"];
+        };
+        /** LedgerReport */
+        LedgerReport: {
+            entries: components["schemas"]["EntryPage"];
+            /** Currencies */
+            currencies: components["schemas"]["CurrencyTotal"][];
+            /** Accounts */
+            accounts: string[];
         };
         /** LedgerSummary */
         LedgerSummary: {
@@ -4965,6 +5075,32 @@ export interface components {
              * @default link
              */
             resource_type?: string;
+        };
+        /** LocalSearchHit */
+        LocalSearchHit: {
+            /** Id */
+            id: number;
+            /** Title */
+            title: string;
+            /**
+             * Field
+             * @default 标题
+             */
+            field?: string;
+            /**
+             * Excerpt
+             * @default
+             */
+            excerpt?: string;
+            /**
+             * Detail
+             * @default
+             */
+            detail?: string;
+            /** Day */
+            day?: string | null;
+            /** Clock */
+            clock?: string | null;
         };
         /** MCPEnableBody */
         MCPEnableBody: {
@@ -5536,6 +5672,18 @@ export interface components {
             has_history: boolean;
             /** Show Automatically */
             show_automatically: boolean;
+        };
+        /** PaymentMatch */
+        PaymentMatch: {
+            /**
+             * Day
+             * Format: date
+             */
+            day: string;
+            /** Amount */
+            amount: number | string;
+            /** Account */
+            account: string;
         };
         /** PlanDraft */
         PlanDraft: {
@@ -6115,6 +6263,18 @@ export interface components {
             /** Error */
             error: string;
         };
+        /** SearchGroup */
+        SearchGroup: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "task" | "event" | "journal" | "file" | "project" | "chat";
+            /** Total */
+            total: number;
+            /** Items */
+            items: components["schemas"]["LocalSearchHit"][];
+        };
         /** SearchHit */
         SearchHit: {
             /** Title */
@@ -6123,6 +6283,26 @@ export interface components {
             url: string;
             /** Description */
             description: string;
+        };
+        /** SearchRequest */
+        SearchRequest: {
+            /** Query */
+            query: string;
+            /**
+             * Scope
+             * @default all
+             */
+            scope?: ("task" | "event" | "journal" | "file" | "project" | "chat") | "all";
+            /**
+             * Limit
+             * @default 4
+             */
+            limit?: number;
+            /**
+             * Offset
+             * @default 0
+             */
+            offset?: number;
         };
         /** SeriesPreviewOut */
         SeriesPreviewOut: {
@@ -8856,6 +9036,39 @@ export interface operations {
             };
         };
     };
+    search_local_api_search_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SearchRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SearchGroup"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     start_api_focus_start_post: {
         parameters: {
             query?: never;
@@ -11416,6 +11629,72 @@ export interface operations {
             };
         };
     };
+    report_api_ledger_report_post: {
+        parameters: {
+            query?: {
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LedgerFilter"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LedgerReport"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    export_api_ledger_export_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LedgerFilter"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_entry_api_ledger__entry_id__get: {
         parameters: {
             query?: never;
@@ -11701,6 +11980,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BillHistory"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    matching_entries_api_bills_occurrences__occurrence_id__matches_post: {
+        parameters: {
+            query?: {
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                occurrence_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PaymentMatch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EntryPage"];
                 };
             };
             /** @description Validation Error */

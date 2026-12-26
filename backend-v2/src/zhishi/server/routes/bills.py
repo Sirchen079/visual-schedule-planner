@@ -12,7 +12,9 @@ from zhishi.domain.ledger.bill_schemas import (
     BillRead,
     BillSkip,
     BillUpdate,
+    PaymentMatch,
 )
+from zhishi.domain.ledger.schemas import EntryPage
 from zhishi.server.deps import get_db
 from zhishi.server.routes.ledger import _call
 
@@ -43,6 +45,12 @@ def replace(bill_id: int, payload: BillUpdate, db: Session = Depends(get_db)):
 @router.get('/{bill_id}/history', response_model=BillHistory)
 def history(bill_id: int, before: int | None = Query(None, gt=0), db: Session = Depends(get_db)):
     return _call(bills.history, db, bill_id, before)
+
+
+@router.post('/occurrences/{occurrence_id}/matches', response_model=EntryPage)
+def matching_entries(occurrence_id: int, payload: PaymentMatch,
+                     offset: int = Query(0, ge=0), db: Session = Depends(get_db)):
+    return _call(bills.matching_entries, db, occurrence_id, payload, offset=offset)
 
 
 @router.post('/occurrences/{occurrence_id}/pay', response_model=BillOccurrenceRead)

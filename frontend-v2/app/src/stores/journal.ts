@@ -1,6 +1,7 @@
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { HttpError } from '../api/http'
+import { useLocalSearch } from '../composables/useLocalSearch'
 import type { JournalDraft, JournalEntry } from '../api/journal'
 import {
   deleteJournalDay, getJournalDay, listJournal, listJournalDrafts, upsertJournalDay, writeJournalDraft,
@@ -22,6 +23,14 @@ export function moodLabel(mood: string | null | undefined): string {
 
 export const useJournalStore = defineStore('journal', () => {
   const entries = ref<JournalEntry[] | null>(null)
+  // 只在这次打开应用期间保留筛选，不写入地址、偏好或日记内容。
+  const historyQuery = ref('')
+  const historyScroll = ref(0)
+  const historySearch = useLocalSearch(historyQuery, 'journal')
+  watch(historySearch.term, () => { historyScroll.value = 0 })
+  watch(entries, (_, before) => {
+    if (before && historySearch.term.value) void historySearch.refresh()
+  })
   const activeDay = ref('')
   const activeEntry = ref<JournalEntry | null>(null)
   const drafts = ref<Record<string, JournalDraft>>({})
@@ -220,7 +229,7 @@ export const useJournalStore = defineStore('journal', () => {
   }
 
   return {
-    entries, activeDay, activeEntry, drafts, draft, draftStatus, changedElsewhere, hasMore,
+    entries, historyQuery, historyScroll, historySearch, activeDay, activeEntry, drafts, draft, draftStatus, changedElsewhere, hasMore,
     loading, loadingDay, saving, error, readError, actionError,
     load, openDay, edit, flushDraft, save, discard, remove, refreshAll,
   }

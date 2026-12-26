@@ -8,7 +8,7 @@
  * - useHotkeys / useViewHotkeys：唯一两处 window keydown 监听——前者在 App 壳层注册
  *   全局键，后者供视图注册自己的域内键（如日历 ←/→/t），挂载注册、卸载注销。
  *
- * 守卫规则实现（keymap.ts）：输入守卫（仅 Esc 与 Ctrl+, 例外）→ IME 守卫 →
+ * 守卫规则实现（keymap.ts）：输入守卫（仅 Esc、Ctrl+,、Ctrl+K 例外）→ IME 守卫 →
  * g 前缀 800ms 窗（超时/错键作废）→ Esc 分层（一次只关一层）→ 条件键（y/n 仅审批挂起时）。
  */
 import { onUnmounted } from 'vue'
@@ -89,6 +89,7 @@ export interface HotkeyControllerDeps {
   }
   isShortcutsOpen(): boolean
   setShortcutsOpen(open: boolean): void
+  openSearch(): void
   /** 聚焦对话输入框（ChatInput 经 hotkeyPorts 的 provide 注册表登记） */
   focusChatInput(): void
   chatVisible?(): boolean
@@ -139,6 +140,9 @@ export function createHotkeyController(deps: HotkeyControllerDeps): HotkeyContro
       case 'shortcuts':
         deps.setShortcutsOpen(!deps.isShortcutsOpen())
         break
+      case 'search':
+        deps.openSearch()
+        break
       case 'compose':
         deps.focusChatInput()
         break
@@ -185,6 +189,8 @@ export function createHotkeyController(deps: HotkeyControllerDeps): HotkeyContro
     const combo = eventCombo(e)
     if (combo === '') return // 纯修饰键单按 / Alt 组合等：不动作、不作废 g 窗
 
+    if (deps.isShortcutsOpen() && combo !== 'esc' && findGlobalDef(combo)?.id !== 'shortcuts') return
+
     // g 前缀第二键（守卫 3）：窗内任意键都结算窗口——命中 chord 即导航；其余按「错键作废」
     // 吞掉（不触发该键自身动作，与 GitHub 式序列键一致）。
     if (chordTimer !== null) {
@@ -199,8 +205,8 @@ export function createHotkeyController(deps: HotkeyControllerDeps): HotkeyContro
       return
     }
 
-    // 守卫 1：输入焦点内仅放行 Esc 与 Ctrl+,（守卫 1 的两个例外键）
-    if (editableAt(e) && combo !== 'esc' && combo !== 'ctrl+,') return
+    // 在输入框中保留通常的编辑按键。
+    if (editableAt(e) && !['esc', 'ctrl+,', 'ctrl+k'].includes(combo)) return
 
     if (combo === 'esc') {
       handleEsc()
@@ -239,6 +245,7 @@ export interface UseHotkeysOptions {
   routePath(): string
   isShortcutsOpen(): boolean
   setShortcutsOpen(open: boolean): void
+  openSearch(): void
   focusChatInput(): void
 }
 
@@ -268,6 +275,7 @@ export function useHotkeys(options: UseHotkeysOptions): void {
     notifications,
     isShortcutsOpen: options.isShortcutsOpen,
     setShortcutsOpen: options.setShortcutsOpen,
+    openSearch: options.openSearch,
     focusChatInput: options.focusChatInput,
     chatVisible: options.chatVisible,
     reloadRoute: (path) => reloadMap[path]?.(),
@@ -287,7 +295,7 @@ export function useHotkeys(options: UseHotkeysOptions): void {
  */
 export function useViewHotkeys(combos: string[], run: (combo: string) => void): void {
   const onKeyDown = (e: KeyboardEvent): void => {
-    if (e.isComposing) return
+    if (e.isComposing || e.defaultPrevented || (e.target instanceof Element && e.target.closest('dialog'))) return
     const combo = eventCombo(e)
     if (!combo || !combos.includes(combo)) return
     if (isEditableTarget(e.target)) return

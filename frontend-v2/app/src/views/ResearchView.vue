@@ -38,8 +38,12 @@ async function load() {
   const g = ++generation, id = selected.value
   loading.value = true
   try {
-    const [list, data] = await Promise.all([api.listProjects(archived.value), id ? api.readProject(id) : Promise.resolve(null)])
+    const [initialList, data] = await Promise.all([api.listProjects(archived.value), id ? api.readProject(id) : Promise.resolve(null)])
     if (g !== generation) return
+    const category = data ? data.project.status === 'archived' : archived.value
+    const list = category === archived.value ? initialList : await api.listProjects(category)
+    if (g !== generation) return
+    archived.value = category
     projects.value = list; detail.value = data
     context.project = data ? { id: data.project.id, title: data.project.spec.title } : null
   } catch (e) { if (g === generation) error.value = message(e) }
@@ -53,6 +57,12 @@ async function act(fn: () => Promise<void>) {
   finally { busy.value = false; await load() }
 }
 function choose(id: number) { void router.replace({ name: 'research', query: { project: id } }) }
+function switchProjects(showArchived: boolean) {
+  if (archived.value === showArchived) return
+  archived.value = showArchived
+  if (selected.value) void router.replace({ name: 'research' })
+  else void load()
+}
 function openForm(kind: 'new' | 'edit') {
   form.value = kind; token.value = crypto.randomUUID(); error.value = ''
   editSpec.value = kind === 'edit' && project.value ? JSON.parse(JSON.stringify(project.value.spec)) : undefined
@@ -135,7 +145,6 @@ function outcomeText(value: string) {
 const statusNames: Record<string, string> = { todo: '待开始', doing: '进行中', done: '已完成', deleted: '已删除', missing: '记录已移除' }
 watch(editorMode, () => { targetLinkId.value = null; manualMoveIds.value = [] }, { flush: 'sync' })
 watch(selected, () => { generation++; detail.value = null; context.project = null; form.value = null; editor.value = false; steps.value = []; feedbackIds.value = []; editorMode.value = 'extension'; targetLinkId.value = null; manualMoveIds.value = []; rationale.value = ''; error.value = ''; notice.value = ''; void load() })
-watch(archived, () => { void load() })
 watch(() => run.phase, phase => { if (['completed','cancelled','awaiting_approval'].includes(phase)) void load() })
 onMounted(() => { void load(); window.addEventListener('focus', load) })
 onUnmounted(() => { generation++; context.project = null; window.removeEventListener('focus', load) })
@@ -143,8 +152,8 @@ onUnmounted(() => { generation++; context.project = null; window.removeEventList
 
 <template>
   <section class="research-view" aria-label="学习与研究">
-    <header><div><p class="eyebrow">从一个想法，到持续的进展</p><h1>学习与研究</h1><p class="hint">告诉左侧的知时你想学什么。资料、计划和每一次进步，都在这里汇集。</p></div><button @click="openForm('new')" :disabled="busy">＋ 新建项目</button></header>
-    <div class="tabs"><button :class="{ chosen: !archived }" @click="archived = false" :disabled="busy">进行中的项目</button><button :class="{ chosen: archived }" @click="archived = true" :disabled="busy">已归档</button><button @click="error = ''; load()" :disabled="loading">{{ loading ? '读取中…' : '刷新' }}</button></div>
+    <header><div><h1>学习与研究</h1><p class="hint">新建项目，或在对话中告诉知时你的学习目标。</p></div><button @click="openForm('new')" :disabled="busy">＋ 新建项目</button></header>
+    <div class="tabs"><button :class="{ chosen: !archived }" :aria-pressed="!archived" @click="switchProjects(false)" :disabled="busy">进行中的项目</button><button :class="{ chosen: archived }" :aria-pressed="archived" @click="switchProjects(true)" :disabled="busy">已归档</button><button @click="error = ''; load()" :disabled="loading">{{ loading ? '读取中…' : '刷新' }}</button></div>
     <div v-if="error" class="error" role="alert">{{ error }}</div><div v-if="notice" class="notice" role="status">{{ notice }}</div>
     <ResearchProjectForm v-if="form" :key="`${form}-${token}`" :initial="editSpec" :busy="busy" @save="save" @cancel="form = null" />
     <nav class="project-list" aria-label="项目列表"><button v-for="p in projects" :key="p.id" :class="{ chosen: selected === p.id }" :disabled="busy" @click="choose(p.id)"><strong>{{ p.spec.title }}</strong><span>{{ p.completed_tasks }} / {{ p.total_tasks }} 已完成 · {{ p.verified_sources }} 份资料</span></button></nav>
@@ -209,7 +218,7 @@ onUnmounted(() => { generation++; context.project = null; window.removeEventList
 <style scoped>
 .revision-summary { border:1px solid var(--amber-border); border-radius:8px; padding:12px; margin:12px 0; }.revision-summary p { line-height:1.7; }.research-view { padding:24px; max-width:1060px; width:100%; margin:auto; color:var(--ink); }
 header,.row-head,.actions,.tabs,.inline-form { display:flex; align-items:center; gap:12px; justify-content:space-between; flex-wrap:wrap; } header { align-items:flex-start; }
-h1 { font:28px var(--serif); margin:0; }h2 { font-size:17px; margin:0; }h3 { font-size:14px; margin:0; overflow-wrap:anywhere; }.eyebrow,.hint,:deep(.hint) { font-size:12px; color:var(--ink-3); line-height:1.8; }.eyebrow { margin:0 0 7px; }
+h1 { font:28px var(--serif); margin:0; }h2 { font-size:17px; margin:0; }h3 { font-size:14px; margin:0; overflow-wrap:anywhere; }.hint,:deep(.hint) { font-size:12px; color:var(--ink-3); line-height:1.8; }
 .tabs { justify-content:flex-start; margin:18px 0; }.project-list { display:flex; gap:8px; overflow-x:auto; padding-bottom:12px; }.project-list button { min-width:180px; max-width:260px; text-align:left; white-space:normal; flex-shrink:0; }.project-list strong,.project-list span { display:block; overflow-wrap:anywhere; }.project-list span { margin-top:8px; color:var(--ink-3); font-size:11px; }
 article,:deep(.project-form) { border:1px solid var(--line); border-radius:12px; padding:20px; margin:14px 0; background:var(--bg-raise); }.row-head { margin-bottom:12px; }.prose { white-space:pre-wrap; line-height:1.8; font-size:13px; overflow-wrap:anywhere; }.stats { display:flex; gap:24px; flex-wrap:wrap; margin:20px 0 10px; }.stats strong { font-size:24px; font-weight:500; }.stats small { font-size:12px; color:var(--ink-3); }progress { width:100%; height:6px; accent-color:var(--amber); }
 :deep(button),:deep(input),:deep(select),:deep(textarea) { font:inherit; color:var(--ink); }:deep(button) { font-size:12px; border:1px solid var(--line); border-radius:7px; background:var(--bg-raise); padding:8px 11px; cursor:pointer; }:deep(button:disabled) { opacity:.5; cursor:default; }:deep(button:hover) { border-color:var(--ink-3); }:deep(.primary) { color:var(--btn-ok-text); background:var(--amber); border-color:transparent; font-weight:600; }.chosen { border-color:var(--amber); color:var(--amber); }

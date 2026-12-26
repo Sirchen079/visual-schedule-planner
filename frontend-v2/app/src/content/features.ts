@@ -79,7 +79,7 @@ export const FEATURE_LESSONS: FeatureLesson[] = [
     purpose: '记录收支、查看月度汇总，设置待付款的周期账单和到期提醒。',
     example: '例如：记一笔交通支出，并提醒下个月缴费。',
     steps: ['点“记一笔”，选收入或支出，填写日期、金额、币种、分类和账户，点“保存账目”。', '按月份、币种、账户或关键词筛选，查看明细和分类汇总。不同币种分别计算。', '固定开支点“添加账单”。付款后点“确认已支付”记账，已有账目可直接关联。', '误删账目时，勾选账本页面内的“回收站”，找到记录后恢复。'],
-    targets: ['.ledger-view .entry-form', '.ledger-view .intro button'],
+    targets: ['.ledger-view .entry-form', '.ledger-view [data-entry-add]'],
   },
   {
     id: 'goals', name: '目标', path: '/goals', article: '目标：用数字衡量长期成果',

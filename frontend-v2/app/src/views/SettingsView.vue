@@ -41,17 +41,13 @@ import type {
   SkillInfo,
 } from '../api/settings'
 
+import { settingsSections as sections } from '../content/settingsSections'
+
 const settings = useSettingsStore()
 const help = useHelpStore()
 const run = useRunStore()
 const route = useRoute()
 const router = useRouter()
-const sections = [
-  ['desktop', '悬浮窗与通知'], ['assistant', '外观与 AI 助手'], ['automation', '自动跟进'],
-  ['configs', 'AI 模型'], ['network', '联网与视觉'], ['ocr', '扫描件 OCR'], ['memory', '长期记忆'],
-  ['skills', '技能'], ['mcp', '外部工具'], ['grants', '授权'], ['diagnostics', '诊断日志'],
-] as const
-
 const active = computed(() => sections.find(([id]) => id === route.query.section)?.[0] ?? 'desktop')
 const scrollArea = ref<HTMLElement>()
 function jump(section: string) {

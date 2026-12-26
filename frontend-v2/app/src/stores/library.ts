@@ -61,6 +61,7 @@ export const useLibraryStore = defineStore('library', {
     items: null as LibraryFile[] | null,
     /** 当前搜索词（空 = 全部） */
     query: '',
+    listRequest: 0,
     loading: false,
     uploading: false,
     trash: null as LibraryFile[] | null,
@@ -73,16 +74,19 @@ export const useLibraryStore = defineStore('library', {
 
   actions: {
     async load(q?: string): Promise<void> {
+      const request = ++this.listRequest
       if (q !== undefined) this.query = q
       this.loading = true
       this.error = null
       try {
-        this.items = await listFiles(this.query || undefined)
+        const rows = await listFiles(this.query || undefined)
+        if (request !== this.listRequest) return
+        this.items = rows
         this.lastRefreshedAt = Date.now()
       } catch (e) {
-        this.error = e instanceof Error ? e.message : '资料库加载失败'
+        if (request === this.listRequest) this.error = e instanceof Error ? e.message : '资料库加载失败'
       } finally {
-        this.loading = false
+        if (request === this.listRequest) this.loading = false
       }
     },
 

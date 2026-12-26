@@ -6,6 +6,8 @@ import { createApp, nextTick, type App, type Component } from 'vue'
 import BoardView from './BoardView.vue'
 import TimelineView from './TimelineView.vue'
 import TrashView from './TrashView.vue'
+import LibraryView from './LibraryView.vue'
+import * as settingsApi from '../api/settings'
 import TodayView from './TodayView.vue'
 import InboxView from './InboxView.vue'
 import * as inbox from '../api/inbox'
@@ -36,14 +38,17 @@ const file: files.LibraryFile = {
 let app: App
 let pinia: ReturnType<typeof createPinia>
 
-async function mount(view: Component) {
-  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: view }] })
-  await router.push('/')
+async function mount(view: Component, path = '/') {
+  const router = createRouter({ history: createMemoryHistory(), routes: [
+    { path: '/', component: view }, { path: '/library', component: view },
+  ] })
+  await router.push(path)
   await router.isReady()
   app = createApp(view)
   app.use(pinia).use(router)
   app.mount('#root')
   await nextTick()
+  return router
 }
 
 function field<T extends HTMLElement = HTMLElement>(selector: string) {
@@ -82,6 +87,54 @@ afterEach(() => {
   app?.unmount()
   vi.restoreAllMocks()
   document.body.innerHTML = ''
+})
+
+describe('从本机搜索进入资料库', () => {
+  beforeEach(() => {
+    vi.spyOn(settingsApi, 'getOcrConfig').mockResolvedValue({ base_url: '', model: '', has_api_key: false })
+  })
+
+  it('清除旧筛选并聚焦目标行，备注保存失败时保留编辑内容', async () => {
+    const library = useLibraryStore()
+    library.query = '其他资料'
+    library.items = []
+    vi.spyOn(files, 'listFiles').mockResolvedValue([{ ...file, id: 6, original_name: '别的文件' }, file])
+    const patched = vi.spyOn(files, 'patchFile').mockRejectedValueOnce(new Error('备注写入失败'))
+    const scrolled = vi.fn()
+    const scroll = HTMLElement.prototype.scrollIntoView
+    HTMLElement.prototype.scrollIntoView = scrolled
+    try {
+      await mount(LibraryView, '/library?item=7')
+      await vi.waitFor(() => expect(document.activeElement).toBe(field('.row[aria-current]')))
+      expect(document.activeElement?.textContent).toContain(file.original_name)
+      expect(scrolled.mock.instances[0]).toBe(document.activeElement)
+      expect(library.query).toBe('')
+      field<HTMLButtonElement>('.row[aria-current] .notes').click()
+      await nextTick()
+      const note = field<HTMLInputElement>('.notes-in')
+      note.value = '还需校对'
+      note.dispatchEvent(new Event('input'))
+      await click('保存')
+      expect(patched).toHaveBeenCalledWith(7, { notes: '还需校对' })
+      expect(field<HTMLInputElement>('.notes-in').value).toBe('还需校对')
+      expect(field('[role=alert]').textContent).toContain('备注写入失败')
+    } finally {
+      HTMLElement.prototype.scrollIntoView = scroll
+    }
+  })
+
+  it('快速输入资料名时，晚返回的第一批结果不替换最终结果', async () => {
+    const library = useLibraryStore()
+    let finish!: (rows: files.LibraryFile[]) => void
+    vi.spyOn(files, 'listFiles').mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+      .mockResolvedValueOnce([file])
+    const pending = library.load('科')
+    await library.load('科目明细')
+    finish([{ ...file, id: 3 }])
+    await pending
+    expect(library.items).toEqual([file])
+    expect(library.query).toBe('科目明细')
+  })
 })
 
 describe('收件箱的日程提醒', () => {

@@ -5,12 +5,21 @@
  * 守卫规则因此天然一致：输入框里按 ? 不会误开浮层）。
  * 内容直接渲染 keymap.ts 的 SHORTCUTS——与绑定同源，禁止另写一份键位文案。
  */
-import { computed } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import AppIcon from '../AppIcon.vue'
 import { GROUP_LABELS, GROUP_ORDER, SHORTCUTS } from '../../keymap'
 
 const props = defineProps<{ open: boolean }>()
 const emit = defineEmits<{ (e: 'close'): void }>()
+
+const dialog = ref<HTMLDialogElement>()
+watch(() => props.open, open => {
+  if (open) {
+    dialog.value?.showModal()
+    if (dialog.value) dialog.value.scrollTop = 0
+  } else dialog.value?.close()
+}, { flush: 'post' })
+onBeforeUnmount(() => dialog.value?.close())
 
 const groups = computed(() =>
   GROUP_ORDER.map((g) => ({
@@ -23,11 +32,11 @@ const groups = computed(() =>
 
 <template>
   <Teleport to="body">
-    <div v-if="props.open" class="sc-backdrop" @click.self="emit('close')">
-      <div class="sc-card" role="dialog" aria-modal="true" aria-label="键盘快捷键">
+    <dialog ref="dialog" class="sc-card" aria-label="键盘快捷键" @cancel.prevent="emit('close')" @click.self="emit('close')">
+      <div v-if="props.open" class="sc-body">
         <header class="sc-head">
           <span class="sc-title">键盘快捷键</span>
-          <button class="sc-close" title="关闭（Esc）" aria-label="关闭速查浮层" @click="emit('close')">
+          <button class="sc-close" title="关闭（Esc）" aria-label="关闭快捷键" @click="emit('close')">
             <AppIcon name="x" :size="14" />
           </button>
         </header>
@@ -42,20 +51,13 @@ const groups = computed(() =>
           </ul>
         </section>
       </div>
-    </div>
+    </dialog>
   </Teleport>
 </template>
 
 <style scoped>
-.sc-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 70; /* 盖过通知面板(40/41)与事件详情卡(60)：Esc 分层的第①层在最内视觉层之上 */
-  background: var(--overlay-backdrop);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
+.sc-card::backdrop { background: var(--overlay-backdrop); }
+.sc-body { padding: 12px 22px 14px; }
 .sc-card {
   width: 560px;
   max-width: calc(100vw - 48px);
@@ -65,12 +67,17 @@ const groups = computed(() =>
   border: 1px solid var(--line-2);
   border-radius: var(--radius-l);
   box-shadow: var(--shadow-panel);
-  padding: 12px 22px 14px;
+  margin: auto;
+  color: var(--ink);
+  overscroll-behavior: contain;
 }
 .sc-head {
   display: flex;
   align-items: center;
-  padding-bottom: 8px;
+  position: sticky;
+  top: 0;
+  background: var(--bg-raise);
+  padding-block: 8px;
   border-bottom: 1px solid var(--line);
 }
 .sc-title {
@@ -98,10 +105,10 @@ const groups = computed(() =>
   margin-top: 10px;
 }
 .sc-cap {
-  font-family: var(--mono);
-  font-size: 11px;
+  font-family: var(--sans);
+  font-size: 12px;
   font-weight: 600;
-  letter-spacing: 0.16em;
+  letter-spacing: 0.02em;
   color: var(--amber-soft);
   margin-bottom: 4px;
 }

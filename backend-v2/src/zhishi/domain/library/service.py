@@ -9,7 +9,7 @@ from datetime import datetime
 from pathlib import Path
 from fastapi import UploadFile
 from sqlalchemy import select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, defer, selectinload
 from zhishi.domain.models import LibraryFile, Task
 from zhishi.domain.library.schemas import LinkCreate
 
@@ -74,7 +74,7 @@ def save_link(db: Session, *, commit: bool = True, **fields) -> LibraryFile:
 
 
 def list_files(db: Session, q: str | None = None) -> list[LibraryFile]:
-    stmt = select(LibraryFile).where(LibraryFile.deleted_at.is_(None))
+    stmt = select(LibraryFile).options(defer(LibraryFile.extracted_text)).where(LibraryFile.deleted_at.is_(None))
     if q:
         stmt = stmt.where(LibraryFile.original_name.contains(q))
     return list(db.scalars(stmt.order_by(LibraryFile.uploaded_at.desc())))

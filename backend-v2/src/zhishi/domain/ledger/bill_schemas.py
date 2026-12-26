@@ -43,12 +43,15 @@ class BillUpdate(BillDetails):
     version: int = Field(ge=1)
 
 
-class BillPayment(BaseModel):
+class PaymentMatch(BaseModel):
     model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
-    version: int = Field(ge=1)
     day: date
     amount: MoneyAmount
     account: str = Field(min_length=1, max_length=80)
+
+
+class BillPayment(PaymentMatch):
+    version: int = Field(ge=1)
     existing_entry_id: int | None = Field(default=None, gt=0)
     source_file_id: int | None = Field(default=None, gt=0)
     source_excerpt: str = Field(default='', max_length=4000)
@@ -85,6 +88,9 @@ class BillRead(BaseModel):
 class BillPage(BaseModel):
     items: list[BillRead]
     total: int
+    active_pending: int
+    overdue: int
+    due_today: int
     offset: int
     limit: int
 

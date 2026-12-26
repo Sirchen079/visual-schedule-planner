@@ -46,6 +46,21 @@ function buildUrl(path: string, query?: Record<string, QueryValue>): string {
   return url
 }
 
+function validationMessage(item: unknown) {
+  if (!item || typeof item !== 'object' || !('msg' in item)) return JSON.stringify(item)
+  const message = String(item.msg)
+  if ('loc' in item && Array.isArray(item.loc) && item.loc[item.loc.length - 1] === 'amount' && 'type' in item) {
+    switch (item.type) {
+      case 'decimal_max_places': return '金额最多保留两位小数。'
+      case 'decimal_parsing': case 'finite_number': return '请输入有效的金额。'
+      case 'greater_than': return '金额必须大于 0。'
+      case 'decimal_whole_digits': case 'decimal_max_digits': case 'less_than_equal':
+        return '金额不能超过 999,999,999.99。'
+    }
+  }
+  return message.replace(/^Value error, (?=[\s\S]*[\u3400-\u9fff])/, '')
+}
+
 /** 从 FastAPI 风格错误响应里提取可读消息。 */
 async function normalizeError(res: Response): Promise<HttpError> {
   let message = `请求失败（HTTP ${res.status}）`
@@ -56,9 +71,7 @@ async function normalizeError(res: Response): Promise<HttpError> {
       if (typeof d.detail === 'string') message = d.detail
       else if (Array.isArray(d.detail)) {
         // 422 校验错误：detail 是 [{loc, msg, type}, ...]
-        message = d.detail
-          .map((item) => (item && typeof item === 'object' && 'msg' in item ? String(item.msg) : JSON.stringify(item)))
-          .join('; ')
+        message = d.detail.map(validationMessage).join(' ')
       } else if (typeof d.message === 'string') message = d.message
     }
   } catch {

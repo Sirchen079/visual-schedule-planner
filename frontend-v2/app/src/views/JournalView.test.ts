@@ -2,7 +2,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { createApp, nextTick, type App } from 'vue'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import * as api from '../api/journal'
+import * as search from '../api/search'
 import { HttpError } from '../api/http'
 import { useJournalStore } from '../stores/journal'
 import JournalView from './JournalView.vue'
@@ -18,11 +20,15 @@ let app: App | undefined
 let pinia: ReturnType<typeof createPinia>
 let store: ReturnType<typeof useJournalStore>
 function textarea() { return document.querySelector<HTMLTextAreaElement>('.ed-text')! }
-async function mount() {
+async function mount(path = '/journal') {
   app = createApp(JournalView)
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/journal', component: JournalView }] })
+  await router.push(path)
+  app.use(router)
   app.use(pinia)
   app.mount('#root')
   await vi.waitFor(() => expect(textarea()).toBeTruthy())
+  return router
 }
 async function input(content: string) {
   textarea().value = content
@@ -169,5 +175,136 @@ describe('日记编辑', () => {
     expect(store.changedElsewhere).toBe(true)
     await store.flushDraft(day)
     expect(store.draftStatus[day]).toBeUndefined()
+  })
+})
+
+describe('搜索全部日记和草稿', () => {
+  const old = '2024-04-10'
+  const hit: search.SearchHit = { id: 9, title: old, day: old, excerpt: '…开题答辩安排在周五' }
+  const filter = () => document.querySelector<HTMLInputElement>('.search')!
+  const rows = () => [...document.querySelectorAll<HTMLButtonElement>('.jv-item')]
+  const result = (items: search.SearchHit[], total = items.length): search.SearchGroup[] =>
+    [{ kind: 'journal', total, items }]
+  function typeQuery(q: string) {
+    filter().value = q
+    filter().dispatchEvent(new Event('input'))
+  }
+
+  it('从未加载的日期打开正文，只在点击定位时选中原文，重进日记本保留筛选', async () => {
+    const long = '前文。'.repeat(75) + '开题答辩安排在周五'
+    vi.mocked(api.getJournalDay).mockImplementation(async d => d === old ? { ...saved, date: old, content: long } : saved)
+    const find = vi.spyOn(search, 'searchLocal').mockResolvedValue(result([hit]))
+    await mount()
+    typeQuery('  开题答辩 ')
+    await vi.waitFor(() => expect(rows()[0]?.querySelector('mark')?.textContent).toBe('开题答辩'))
+    expect(find).toHaveBeenCalledWith({ query: '开题答辩', scope: 'journal', limit: 30, offset: 0 }, expect.anything())
+    filter().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true }))
+    expect(store.activeDay).toBe(day)
+    await click('.jv-item')
+    await vi.waitFor(() => expect(textarea()?.value).toBe(long))
+    expect(textarea().selectionStart).toBe(textarea().selectionEnd)
+    await click('.locate')
+    expect(long.slice(textarea().selectionStart, textarea().selectionEnd)).toBe('开题答辩')
+    app!.unmount()
+    await mount()
+    expect(filter().value.trim()).toBe('开题答辩')
+    expect(textarea().value).toBe(long)
+    expect(store.draft).toBeUndefined()
+    expect(api.listJournal).toHaveBeenCalledTimes(1)
+  })
+
+  it('已保存内容和新草稿同日同条，可查看命中的原文，保留编辑中的草稿', async () => {
+    const find = vi.spyOn(search, 'searchLocal').mockResolvedValue(result([
+      { id: 2, title: day, day, excerpt: saved.content },
+    ]))
+    vi.mocked(api.listJournalDrafts).mockResolvedValue([
+      { date: day, content: '新稿', base_updated_at: saved.updated_at, mood: null },
+      { date: old, content: '独立草稿里的原文', base_updated_at: null, mood: null },
+    ])
+    const router = await mount('/journal?date=' + day)
+    typeQuery('原文')
+    await nextTick()
+    await vi.waitFor(() => expect(rows()).toHaveLength(2))
+    expect(rows()[0].textContent).toContain('已保存版')
+    expect(rows()[1].textContent).toContain('草稿')
+    expect(textarea().value).toBe('新稿')
+    expect(document.querySelector('details')?.open).toBe(true)
+    expect(document.querySelector('details p mark')?.textContent).toBe('原文')
+    await input('原文修改后')
+    expect(rows()).toHaveLength(2)
+    expect(rows()[0].textContent).toContain('草稿')
+    expect(document.querySelector('details')).toBeNull()
+    expect(find).toHaveBeenCalledTimes(1)
+    await router.push('/journal?date=' + old)
+    await vi.waitFor(() => expect(textarea()?.value).toBe('独立草稿里的原文'))
+    expect(store.drafts[day].content).toBe('原文修改后')
+    expect(router.currentRoute.value.fullPath).not.toContain('原文')
+  })
+
+  it('输入后立即回车打开首个匹配，定位下一处只改变选区', async () => {
+    vi.mocked(api.getJournalDay).mockImplementation(async d => d === old
+      ? { ...saved, date: old, content: '首次答辩记录，再次答辩。' } : saved)
+    vi.spyOn(search, 'searchLocal').mockResolvedValue(result([hit]))
+    await mount()
+    filter().focus()
+    typeQuery('答辩')
+    filter().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    await vi.waitFor(() => expect(textarea()?.value).toContain('首次答辩'))
+    await click('.locate')
+    expect(textarea().selectionStart).toBe(2)
+    await click('.locate')
+    expect(textarea().selectionStart).toBe(9)
+    await click('.locate')
+    expect(textarea().selectionStart).toBe(2)
+    expect(store.draft).toBeUndefined()
+    expect(api.writeJournalDraft).not.toHaveBeenCalled()
+  })
+
+  it('翻页失败保留已有匹配，重试从原位置追加，清空还原普通日记本', async () => {
+    const find = vi.spyOn(search, 'searchLocal')
+      .mockResolvedValueOnce(result([{ id: 1, title: day, day }], 2))
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(result([hit], 2))
+    await mount()
+    typeQuery('答辩')
+    await vi.waitFor(() => expect(document.querySelector('.more')).toBeTruthy())
+    await click('.more')
+    await vi.waitFor(() => expect(document.querySelector('.retry')).toBeTruthy())
+    expect(rows()).toHaveLength(1)
+    await click('.retry')
+    await vi.waitFor(() => expect(rows()).toHaveLength(2))
+    expect(find.mock.calls.map(([body]) => body.offset)).toEqual([0, 1, 1])
+    expect(document.querySelector('.more')).toBeNull()
+    app!.unmount()
+    await mount()
+    expect(rows()).toHaveLength(2)
+    filter().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await nextTick()
+    expect(filter().value).toBe('')
+    expect(rows()[0].textContent).toContain('原文')
+  })
+
+  it('后发的搜索先完成时忽略过期结果，删除后重新查询', async () => {
+    let finish!: (hits: search.SearchGroup[]) => void
+    const find = vi.spyOn(search, 'searchLocal')
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+      .mockResolvedValueOnce(result([{ id: 2, title: day, day, excerpt: '原文' }]))
+      .mockResolvedValueOnce(result([]))
+    vi.spyOn(api, 'deleteJournalDay').mockResolvedValue()
+    await mount()
+    typeQuery('前一次')
+    await vi.waitFor(() => expect(find).toHaveBeenCalledTimes(1))
+    typeQuery('原文')
+    await vi.waitFor(() => expect(rows()[0]?.querySelector('mark')).toBeTruthy())
+    expect(find.mock.calls[0][1].aborted).toBe(true)
+    finish(result([hit]))
+    await nextTick()
+    expect(rows()[0].textContent).toContain(day)
+    await click('.ed-foot .drop')
+    await click('.choice .drop')
+    await vi.waitFor(() => expect(document.body.textContent).toContain('没有匹配的日记'))
+    expect(find).toHaveBeenCalledTimes(3)
+    await click('.jv-state .retry')
+    expect(filter().value).toBe('')
   })
 })

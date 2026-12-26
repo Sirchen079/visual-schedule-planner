@@ -2,7 +2,7 @@
 # FastAPI Depends/Query defaults match the existing server route convention.
 from datetime import date
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy.orm import Session
 
 from zhishi.domain.ledger import service
@@ -13,6 +13,8 @@ from zhishi.domain.ledger.schemas import (
     EntryPage,
     EntryRead,
     EntryReplace,
+    LedgerFilter,
+    LedgerReport,
     LedgerSummary,
     VersionInput,
 )
@@ -47,6 +49,23 @@ def list_entries(start: date | None = None, end: date | None = None,
 def summary(start: date, end: date, currency: Currency | None = None,
             account: str | None = None, db: Session = Depends(get_db)):
     return _call(service.summary, db, start, end, currency=currency, account=account)
+
+
+@router.post("/report", response_model=LedgerReport)
+def report(filters: LedgerFilter, offset: int = Query(0, ge=0), db: Session = Depends(get_db)):
+    return _call(service.report, db, filters, offset)
+
+
+@router.post("/export", response_class=Response)
+def export(filters: LedgerFilter, db: Session = Depends(get_db)):
+    from zhishi.domain.ledger.workbook import workbook
+
+    rows = _call(service.export_rows, db, filters)
+    return Response(
+        workbook(rows, deleted=filters.deleted),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="zhishi-ledger.xlsx"'},
+    )
 
 
 @router.post("", response_model=EntryRead, status_code=201)

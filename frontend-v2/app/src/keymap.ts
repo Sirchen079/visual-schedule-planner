@@ -2,7 +2,7 @@
  * 全局快捷键定义，同时供事件处理和快捷键帮助使用。
  */
 
-/** 分组：全局 / 导航（g 前缀）/ 日历视图（仅 /calendar 生效，由视图注册注销） */
+/** 分组：全局 / 切换页面（先按 g）/ 日历视图（仅 /calendar 生效，由视图注册注销） */
 export type ShortcutGroup = 'global' | 'nav' | 'calendar'
 
 export interface ShortcutDef {
@@ -25,8 +25,8 @@ export const GROUP_ORDER: ShortcutGroup[] = ['global', 'nav', 'calendar']
 
 export const GROUP_LABELS: Record<ShortcutGroup, string> = {
   global: '全局',
-  nav: '导航（g 前缀）',
-  calendar: '日历视图（仅 /calendar）',
+  nav: '切换页面（先按 g）',
+  calendar: '日历',
 }
 
 export const SHORTCUTS: ShortcutDef[] = [
@@ -35,15 +35,16 @@ export const SHORTCUTS: ShortcutDef[] = [
     id: 'shortcuts',
     group: 'global',
     keys: '? / Ctrl+/',
-    desc: '开关「快捷键速查」浮层',
+    desc: '查看或收起快捷键',
     combos: ['?', 'ctrl+/'],
   },
-  { id: 'compose', group: 'global', keys: 'c', desc: '聚焦对话输入框（光标落到 ChatInput）', combos: ['c'] },
+  { id: 'search', group: 'global', keys: 'Ctrl+K', desc: '搜索本机记录、页面和设置', combos: ['ctrl+k'] },
+  { id: 'compose', group: 'global', keys: 'c', desc: '跳到对话输入框', combos: ['c'] },
   {
     id: 'escape',
     group: 'global',
     keys: 'Esc',
-    desc: '分层关闭：速查浮层 → 通知面板/番茄钟表单 → 域内浮层 → 取消 run',
+    desc: '关闭最上层窗口。没有窗口时停止当前 AI 回复',
     combos: ['esc'],
   },
   { id: 'approve', group: 'global', keys: 'y', desc: '批准操作（对话已展开且只有一项待审批时）', combos: ['y'] },
@@ -52,19 +53,19 @@ export const SHORTCUTS: ShortcutDef[] = [
     id: 'focus-toggle',
     group: 'global',
     keys: 'f',
-    desc: '番茄钟：空闲→展开开始表单；进行中→结束当前',
+    desc: '打开专注计时，计时中按下可结束',
     combos: ['f'],
   },
   {
     id: 'focus-break',
     group: 'global',
     keys: 'Shift+F',
-    desc: '开始一段休息（进行中为结束并转休息）',
+    desc: '结束当前计时并开始休息',
     combos: ['shift+f'],
   },
-  { id: 'notifications', group: 'global', keys: 'u', desc: '开关通知面板（等价于点铃铛）', combos: ['u'] },
-  { id: 'reload', group: 'global', keys: 'r', desc: '刷新当前视图数据（调当前域 store 的 load）', combos: ['r'] },
-  { id: 'open-settings', group: 'global', keys: 'Ctrl+,', desc: '打开设置页（桌面应用惯例，输入框中也生效）', combos: ['ctrl+,'] },
+  { id: 'notifications', group: 'global', keys: 'u', desc: '查看或收起通知', combos: ['u'] },
+  { id: 'reload', group: 'global', keys: 'r', desc: '刷新当前页面的数据', combos: ['r'] },
+  { id: 'open-settings', group: 'global', keys: 'Ctrl+,', desc: '打开设置', combos: ['ctrl+,'] },
   // ---- 导航（g 前缀）----
   { id: 'nav-today', group: 'nav', keys: 'g t', desc: '今日', chordKey: 't', route: '/' },
   { id: 'nav-calendar', group: 'nav', keys: 'g c', desc: '日历', chordKey: 'c', route: '/calendar' },
@@ -116,14 +117,14 @@ export function eventCombo(e: HotkeyEvent): string {
   if (MODIFIER_ONLY.has(key.toLowerCase())) return ''
   if (key.length === 1) {
     const lower = key.toLowerCase()
-    if (ctrl) return `ctrl+${lower}` // ctrl+字母/数字：不绑定（让位浏览器/系统惯例），仅作废 g 窗
+    if (ctrl) return `ctrl+${e.shiftKey ? 'shift+' : ''}${lower}`
     if (e.shiftKey === true && /[a-z]/.test(lower)) return `shift+${lower}`
     return lower
   }
   return key.toLowerCase() // 命名键（Enter/Tab/ArrowLeft…）：规范化小写，可作废 g 窗但不绑定
 }
 
-/** 输入守卫（快捷键守卫 1）：焦点在这些目标上时全局键一律不触发（Esc 与 Ctrl+, 例外放行）。 */
+/** 输入守卫（快捷键守卫 1）：焦点在这些目标上时全局键一律不触发（Esc、Ctrl+,、Ctrl+K 例外放行）。 */
 export function isEditableTarget(target: unknown): boolean {
   const el = target as { tagName?: unknown; isContentEditable?: unknown } | null | undefined
   if (!el || typeof el !== 'object') return false

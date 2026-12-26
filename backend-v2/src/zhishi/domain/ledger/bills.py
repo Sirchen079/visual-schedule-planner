@@ -5,7 +5,7 @@ import calendar
 import json
 from datetime import date, datetime, timedelta
 
-from sqlalchemy import func, select, update
+from sqlalchemy import and_, func, select, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 
@@ -20,9 +20,10 @@ from zhishi.domain.ledger.bill_schemas import (
     BillRead,
     BillSkip,
     BillUpdate,
+    PaymentMatch,
 )
-from zhishi.domain.ledger.schemas import EntryCreate
-from zhishi.domain.models import Bill, BillOccurrence, NotificationLog
+from zhishi.domain.ledger.schemas import EntryCreate, EntryPage
+from zhishi.domain.models import Bill, BillOccurrence, LedgerEntry, NotificationLog
 
 
 def due_at(first: date, cycle: str, sequence: int) -> date | None:
@@ -64,6 +65,10 @@ def _occurrence(db: Session, occurrence_id: int) -> BillOccurrence:
 
 def occurrence_read(db: Session, row: BillOccurrence) -> BillOccurrenceRead:
     entry = ledger.get_entry(db, row.ledger_entry_id) if row.ledger_entry_id else None
+    return _period(row, entry)
+
+
+def _period(row: BillOccurrence, entry: LedgerEntry | None = None) -> BillOccurrenceRead:
     return BillOccurrenceRead(id=row.id, bill_id=row.bill_id, sequence=row.sequence,
         due=row.due, details=BillDetails.model_validate_json(row.spec_json),
         status=row.status, version=row.version,
@@ -80,17 +85,39 @@ def read(db: Session, bill_id: int) -> BillRead:
     row = get(db, bill_id)
     pending = db.scalar(select(BillOccurrence).where(
         BillOccurrence.bill_id == bill_id, BillOccurrence.status == 'pending'))
+    return _bill(row, pending)
+
+
+def _bill(row: Bill, pending: BillOccurrence | None) -> BillRead:
     return BillRead(id=row.id, first_due=row.first_due, cycle=row.cycle, version=row.version,
         details=BillDetails.model_validate_json(row.spec_json),
-        pending=occurrence_read(db, pending) if pending else None)
+        pending=_period(pending) if pending else None)
 
 
 def list_bills(db: Session, *, limit: int = 20, offset: int = 0) -> BillPage:
     if not 1 <= limit <= 50 or offset < 0:
         raise ValueError('分页参数无效')
-    total = db.scalar(select(func.count()).select_from(Bill)) or 0
-    ids = db.scalars(select(Bill.id).order_by(Bill.enabled.desc(), Bill.id.desc()).offset(offset).limit(limit))
-    return BillPage(items=[read(db, i) for i in ids], total=total, offset=offset, limit=limit)
+    # Only the earliest unresolved period exists for each bill. Sort before paginating.
+    pending = and_(BillOccurrence.bill_id == Bill.id, BillOccurrence.status == 'pending')
+    active = and_(Bill.enabled.is_(True), BillOccurrence.id.is_not(None))
+    today = date.today()
+    total, count, overdue, due_today = db.execute(
+        select(
+            func.count(Bill.id),
+            func.count().filter(active),
+            func.count().filter(active, BillOccurrence.due < today),
+            func.count().filter(active, BillOccurrence.due == today),
+        ).select_from(Bill).outerjoin(BillOccurrence, pending)
+    ).one()
+    rows = db.execute(
+        select(Bill, BillOccurrence).outerjoin(BillOccurrence, pending)
+        .order_by(BillOccurrence.id.is_(None), Bill.enabled.desc(),
+                  BillOccurrence.due, Bill.id.desc())
+        .offset(offset).limit(limit).execution_options(populate_existing=True)
+    )
+    return BillPage(items=[_bill(bill, period) for bill, period in rows], total=total,
+                    active_pending=count, overdue=overdue, due_today=due_today,
+                    offset=offset, limit=limit)
 
 
 def history(db: Session, bill_id: int, before: int | None = None, limit: int = 20) -> BillHistory:
@@ -100,10 +127,12 @@ def history(db: Session, bill_id: int, before: int | None = None, limit: int = 2
     clauses = [BillOccurrence.bill_id == bill_id]
     if before is not None:
         clauses.append(BillOccurrence.id < before)
-    rows = list(db.scalars(select(BillOccurrence).where(*clauses)
-        .order_by(BillOccurrence.id.desc()).limit(limit + 1)))
-    return BillHistory(items=[occurrence_read(db, r) for r in rows[:limit]],
-        next_before=rows[limit - 1].id if len(rows) > limit else None)
+    rows = db.execute(
+        select(BillOccurrence, LedgerEntry).outerjoin(LedgerEntry).where(*clauses)
+        .order_by(BillOccurrence.id.desc()).limit(limit + 1).execution_options(populate_existing=True)
+    ).all()
+    return BillHistory(items=[_period(period, entry) for period, entry in rows[:limit]],
+        next_before=rows[limit - 1][0].id if len(rows) > limit else None)
 
 
 def create(db: Session, payload: BillCreate) -> BillRead:
@@ -154,6 +183,21 @@ def _advance(db: Session, bill: Bill, row: BillOccurrence) -> None:
     if due is not None:
         db.execute(insert(BillOccurrence).values(bill_id=bill.id, sequence=row.sequence + 1,
             due=due, spec_json=bill.spec_json).on_conflict_do_nothing(index_elements=['bill_id', 'sequence']))
+
+
+def matching_entries(db: Session, occurrence_id: int, payload: PaymentMatch,
+                     offset: int = 0, limit: int = 10) -> EntryPage:
+    row = _occurrence(db, occurrence_id)
+    spec = BillDetails.model_validate_json(row.spec_json)
+    actual = EntryCreate(day=payload.day, direction='expense', amount=payload.amount,
+                         currency=spec.currency, account=payload.account)
+    matches = (
+        LedgerEntry.day == actual.day, LedgerEntry.account == actual.account,
+        LedgerEntry.direction == 'expense', LedgerEntry.deleted_at.is_(None),
+        LedgerEntry.currency == actual.currency, LedgerEntry.amount_minor == actual.amount_minor,
+        ~select(BillOccurrence.id).where(BillOccurrence.ledger_entry_id == LedgerEntry.id).exists(),
+    )
+    return ledger.entries_page(db, matches, limit, offset)
 
 
 def pay(db: Session, occurrence_id: int, payload: BillPayment) -> BillOccurrenceRead:

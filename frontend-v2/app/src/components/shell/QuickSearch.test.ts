@@ -1,0 +1,169 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
+import { createMemoryHistory, createRouter, type Router } from 'vue-router'
+import { createApp, h, nextTick, ref, type App } from 'vue'
+import * as api from '../../api/search'
+import { useJournalStore } from '../../stores/journal'
+import { hitTarget, matchingLinks, pageLinks } from '../../utils/searchTargets'
+import { parseCalendarTarget } from '../../api/calendarTarget'
+import QuickSearch from './QuickSearch.vue'
+import ShortcutsOverlay from './ShortcutsOverlay.vue'
+
+const open = ref(true)
+const keys = ref(false)
+const dialog = () => document.querySelector<HTMLDialogElement>('.quick-search')!
+const field = () => dialog().querySelector<HTMLInputElement>('input')!
+const selected = () => dialog().querySelector('[aria-selected=true]')!
+const results = () => [...dialog().querySelectorAll<HTMLElement>('[role=option]')]
+const getButton = (text: string) => [...dialog().querySelectorAll('button')].find(b => b.textContent?.trim() === text)!
+const item = { id: 61, title: '开题答辩', day: '2025-08-05', clock: '09:30' }
+let app: App
+let router: Router
+function key(key: string, options: KeyboardEventInit = {}) {
+  field().dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...options }))
+}
+async function input(value: string) {
+  field().value = value
+  field().dispatchEvent(new Event('input'))
+  await nextTick()
+}
+function group(kind: api.SearchKind, items = [item], total = items.length): api.SearchGroup {
+  return { kind, total, items }
+}
+
+beforeEach(async () => {
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const routes = [
+    ['/', 'today', '今日'], ['/calendar', 'calendar', '日历'], ['/board', 'board', '看板'],
+    ['/journal', 'journal', '日记'], ['/settings', 'settings', '设置'],
+  ].map(([path, name, title]) => ({ path, name, meta: { title, group: 'main' }, component: { render: () => null } }))
+  router = createRouter({ history: createMemoryHistory(), routes })
+  await router.push('/')
+  document.body.innerHTML = '<div id="app"></div>'
+  Object.assign(HTMLDialogElement.prototype, {
+    showModal(this: HTMLDialogElement) { this.open = true },
+    close(this: HTMLDialogElement) { this.open = false },
+  })
+  vi.spyOn(api, 'searchLocal').mockResolvedValue([])
+  open.value = true
+  keys.value = false
+  app = createApp({
+    render: () => [
+      h(QuickSearch, {
+        open: open.value, onClose: () => { open.value = false },
+        onShortcuts: () => { keys.value = true },
+      }),
+      h(ShortcutsOverlay, { open: keys.value, onClose: () => { keys.value = false } }),
+    ],
+  })
+  app.use(pinia).use(router).mount('#app')
+  await nextTick()
+  await nextTick()
+})
+
+afterEach(() => {
+  app.unmount()
+  vi.restoreAllMocks()
+  document.body.innerHTML = ''
+})
+
+describe('全局搜索', () => {
+  it('未输入时仅列页面，方向键循环选择，输入别名直接跳转到设置分区', async () => {
+    expect(dialog().open).toBe(true)
+    expect(document.activeElement).toBe(field())
+    expect(api.searchLocal).not.toHaveBeenCalled()
+    expect(results()).toHaveLength(5)
+    key('ArrowUp')
+    await nextTick()
+    expect(selected().textContent).toContain('设置')
+    expect(field().getAttribute('aria-activedescendant')).toBe(selected().id)
+    await input('主题')
+    expect(selected().textContent).toContain('外观与 AI 助手')
+    key('Enter', { isComposing: true })
+    expect(open.value).toBe(true)
+    key('Enter')
+    await vi.waitFor(() => expect(router.currentRoute.value.fullPath).toBe('/settings?section=assistant'))
+    expect(dialog().open).toBe(false)
+    expect(matchingLinks(pageLinks(router.options.routes), 'api')[0].title).toBe('AI 模型')
+  })
+
+  it('回车先于防抖也能打开当前搜索结果，不在 URL 传递词条', async () => {
+    vi.mocked(api.searchLocal).mockResolvedValue([group('journal')])
+    await input('开题答辩')
+    key('Enter')
+    await vi.waitFor(() => expect(router.currentRoute.value.fullPath).toBe('/journal?date=2025-08-05'))
+    const store = useJournalStore()
+    expect(store.historyQuery).toBe('开题答辩')
+    store.historyQuery = ''
+  })
+
+  it('在各组之间移动，输入特殊符号仅显示文本，点击跳到对应日程', async () => {
+    vi.mocked(api.searchLocal).mockResolvedValue([
+      { kind: 'task', total: 1, items: [{ ...item, excerpt: '清单 <i>100%_</i>', field: '子任务' }] },
+      group('event'),
+    ])
+    await input('<i>')
+    await vi.waitFor(() => expect(results()).toHaveLength(2))
+    expect(selected().querySelector('mark')?.textContent).toBe('<i>')
+    expect(selected().querySelector('i')).toBeNull()
+    expect(selected().textContent).toContain('2025-08-05 09:30')
+    key('ArrowDown')
+    await nextTick()
+    expect(selected()).toBe(results()[1])
+    results()[1].click()
+    await vi.waitFor(() => expect(parseCalendarTarget(router.currentRoute.value.fullPath)).toEqual({
+      date: '2025-08-05', eventId: 61,
+    }))
+  })
+
+  it('展开一个来源后继续翻页，重新打开仍选中原记录，切换筛选不沿用旧页', async () => {
+    const rows = Array.from({ length: 43 }, (_, i) => ({ ...item, id: i + 1, title: '材料' + i }))
+    vi.mocked(api.searchLocal).mockImplementation(async ({ offset = 0, limit, scope }) =>
+      scope === 'event' ? [] : [group('task', rows.slice(offset, offset + limit!), rows.length)])
+    await input('材料')
+    await vi.waitFor(() => expect(results()).toHaveLength(5))
+    expect(results()[4].textContent).toContain('查看全部 43 条任务')
+    results()[4].click()
+    await vi.waitFor(() => expect(results()).toHaveLength(30))
+    expect(document.activeElement).toBe(field())
+    getButton('查看更多结果').click()
+    await vi.waitFor(() => expect(results()).toHaveLength(43))
+    expect(selected().textContent).toContain('材料30')
+    key('Escape')
+    await nextTick()
+    expect(dialog().open).toBe(false)
+    open.value = true
+    await vi.waitFor(() => expect(selected()?.textContent).toContain('材料30'))
+    expect(field().value).toBe('材料')
+    expect(field().selectionEnd).toBe(2)
+    getButton('日程').click()
+    await vi.waitFor(() => expect(dialog().innerText ?? dialog().textContent).toContain('没有匹配的日程'))
+    expect(results()).toHaveLength(0)
+    expect(api.searchLocal).toHaveBeenLastCalledWith(
+      { query: '材料', scope: 'event', limit: 30, offset: 0 }, expect.anything(),
+    )
+  })
+
+  it('失败可重试，快捷键面板与搜索面板互斥', async () => {
+    vi.mocked(api.searchLocal).mockRejectedValueOnce(new Error('offline')).mockResolvedValue([group('task')])
+    await input('开题')
+    await vi.waitFor(() => expect(getButton('重试')).toBeTruthy())
+    getButton('重试').click()
+    await vi.waitFor(() => expect(selected()?.textContent).toContain('开题答辩'))
+    getButton('键盘快捷键').click()
+    await nextTick()
+    expect(document.querySelectorAll('dialog[open]')).toHaveLength(1)
+    expect(document.querySelector('dialog[open]')?.textContent).toContain('Ctrl+K')
+  })
+
+  it('六类深链只使用记录 ID 和日期', () => {
+    expect(hitTarget('task', item)).toBe('/board?task=61')
+    expect(hitTarget('event', item)).toBe('/calendar?date=2025-08-05&event=61')
+    expect(hitTarget('journal', item)).toBe('/journal?date=2025-08-05')
+    expect(hitTarget('project', item)).toBe('/research?project=61')
+    expect(hitTarget('file', item)).toBe('/library?item=61')
+    expect(hitTarget('chat', item)).toBe('/chat?conversation=61')
+  })
+})

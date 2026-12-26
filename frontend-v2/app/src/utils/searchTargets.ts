@@ -1,0 +1,88 @@
+import type { RouteRecordRaw } from 'vue-router'
+import type { SearchGroup, SearchHit, SearchKind, SearchScope } from '../api/search'
+import { settingsSections } from '../content/settingsSections'
+import { SHORTCUTS } from '../keymap'
+import type { IconName } from '../components/AppIcon.vue'
+
+export const sources: Record<SearchScope, { label: string; placeholder: string; icon: IconName }> = {
+  all: { label: '全部', placeholder: '搜索本机记录、页面或设置', icon: 'search' },
+  task: { label: '任务', placeholder: '任务标题、子任务、标签、说明或排期备注', icon: 'board' },
+  event: { label: '日程', placeholder: '日程标题、地点或备注', icon: 'calendar' },
+  journal: { label: '日记', placeholder: '已保存日记的日期、内容或心情', icon: 'journal' },
+  file: { label: '资料', placeholder: '资料名或备注', icon: 'library' },
+  project: { label: '研究', placeholder: '学习与研究项目的标题', icon: 'research' },
+  chat: { label: '对话', placeholder: '对话标题', icon: 'chat' },
+}
+export const scopes = Object.keys(sources) as SearchScope[]
+
+interface PageLink {
+  target: string
+  title: string
+  icon: IconName
+  shortcut?: string
+  detail?: string
+  aliases?: string
+}
+const aliases: Record<string, string> = {
+  today: '今天', calendar: '日程 排期 周历 月历', board: '任务 待办', research: '项目',
+  ledger: '记账 账单 收支', reports: '报表 统计', library: '文件 附件 文档',
+  desktop: '桌面 提醒 开机启动', assistant: '主题 深色 浅色 夜间 颜色',
+  configs: 'API 密钥 模型配置', mcp: 'MCP', diagnostics: '反馈 日志',
+}
+
+export function pageLinks(routes: readonly RouteRecordRaw[]): PageLink[] {
+  const pages = routes.filter(r => r.meta?.group).map(r => ({
+    title: String(r.meta!.title), target: r.path, icon: r.name as IconName,
+    shortcut: SHORTCUTS.find(def => def.route === r.path || (r.name === 'settings' && def.id === 'open-settings'))?.keys,
+    aliases: aliases[String(r.name)],
+  }))
+  return [
+    ...pages,
+    ...settingsSections.map(([section, title]) => ({
+      title, icon: 'settings' as const, target: '/settings?section=' + section,
+      detail: '设置', aliases: aliases[section],
+    })),
+  ]
+}
+
+export function matchingLinks(links: PageLink[], query: string) {
+  if (!query) return links.filter(item => !item.detail)
+  const q = query.toLowerCase()
+  const score = (item: PageLink) => item.title.toLowerCase() === q ? 0
+    : item.title.toLowerCase().includes(q) ? 1 : 2
+  return links.filter(item => score(item) < 2 || item.aliases?.toLowerCase().includes(q))
+    .sort((a, b) => score(a) - score(b))
+}
+
+export function hitTarget(kind: SearchKind, hit: SearchHit) {
+  switch (kind) {
+    case 'task': return '/board?task=' + hit.id
+    case 'event': return `/calendar?date=${hit.day}&event=${hit.id}`
+    case 'journal': return '/journal?date=' + hit.day
+    case 'file': return '/library?item=' + hit.id
+    case 'project': return '/research?project=' + hit.id
+    case 'chat': return '/chat?conversation=' + hit.id
+  }
+}
+
+export type SearchOption =
+  | { type: 'link'; link: PageLink; key: string }
+  | { type: 'record'; kind: SearchKind; hit: SearchHit; key: string }
+  | { type: 'more'; kind: SearchKind; total: number; key: string }
+
+export function resultSections(links: PageLink[], groups: SearchGroup[], overview: boolean) {
+  const sections: { label: string; total: number; start: number; items: SearchOption[] }[] = []
+  const items: SearchOption[] = []
+  function section(label: string, total: number, rows: SearchOption[]) {
+    sections.push({ label, total, start: items.length, items: rows })
+    items.push(...rows)
+  }
+  if (links.length) section('页面与设置', 0, links.map(link => ({ type: 'link', link, key: link.target })))
+  for (const { kind, total, items: hits } of groups) {
+    if (!hits.length) continue
+    const rows: SearchOption[] = hits.map(hit => ({ type: 'record', kind, hit, key: kind + hit.id }))
+    if (overview && total > hits.length) rows.push({ type: 'more', kind, total, key: 'more-' + kind })
+    section(sources[kind].label, total, rows)
+  }
+  return { sections, items }
+}
