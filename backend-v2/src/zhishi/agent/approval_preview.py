@@ -1,5 +1,47 @@
-"""Concrete research changes shown before a deferred apply is authorized."""
+"""Show the user what each proposed change will replace."""
+from datetime import date
+
 from sqlalchemy.orm import Session
+
+from zhishi.agent.permissions import DAY_WRITES, day_entry
+
+
+def day_version(entry) -> str:
+    return f'{entry.id}:{entry.updated_at.isoformat()}' if entry else 'new'
+
+
+def review_day(db: Session, tool: str, args: dict) -> tuple[str, str, dict | None]:
+    """Only the headline and version are stored on the card. Read the original locally."""
+    entry = day_entry(db, tool, args)
+    day = args['day']
+    if tool == 'write_journal':
+        title = f'{"替换" if entry else "新建"} {day} 的日记'
+        before = {'content': entry.content, 'mood': entry.mood} if entry else None
+    else:
+        from zhishi.domain.models import Task
+        task = db.get(Task, int(args['task_id']))
+        name = task.title if task else f"任务 #{args['task_id']}"
+        title = f'{"调整" if entry else "新建"}排期 · {day} · {name}'
+        before = ({'start_time': entry.start_time, 'end_time': entry.end_time,
+                   'note': entry.note} if entry else None)
+    return title, day_version(entry), before
+
+
+def reviewed_args(tool: str, args: dict) -> dict:
+    """Resolve 'today' once, so a late approval cannot affect the following day."""
+    if tool == 'write_journal' and not args.get('day'):
+        return {**args, 'day': date.today().isoformat()}
+    return args
+
+
+def current_day_review(db: Session, action, args: dict) -> dict:
+    if action.tool_name not in DAY_WRITES or action.status != 'pending':
+        return {}
+    if action.grant_token:
+        _, version, before = review_day(db, action.tool_name, args)
+        if version == action.grant_token:
+            return {'before': before}
+    return {'stale': True}
 
 
 def build(db: Session, tool: str, args: dict) -> str:

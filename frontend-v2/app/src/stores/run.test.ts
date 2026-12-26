@@ -115,6 +115,13 @@ describe('run store 状态机（录制序列）', () => {
     ])
   })
 
+  it('工具被拒绝时单独显示为未执行', () => {
+    store.consume({ v: 1, type: 'tool_call_started', call_id: 'day', tool: 'write_journal', args_preview: '' })
+    store.consume({ v: 1, type: 'tool_call_result', call_id: 'day', ok: false, denied: true,
+      result_preview: '已拒绝，未执行。', duration_ms: 0 })
+    expect(store.toolCalls[0].status).toBe('denied')
+  })
+
   it('工具卡片生命周期 started → args_delta → result（约束 2：工具调用可见）', () => {
     feed(store, RECORDED)
     expect(store.toolCalls).toHaveLength(1)

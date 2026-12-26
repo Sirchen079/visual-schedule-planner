@@ -16,6 +16,7 @@ from pydantic_ai.messages import (
 )
 from sqlalchemy import select
 from sqlalchemy.dialects.sqlite import insert
+from zhishi.agent.context_budget import safe_round_starts
 
 from zhishi.domain.models import (
     AIContextCheckpoint,
@@ -87,7 +88,8 @@ def begin_turn(db, cid: int, run_id: str, user_text: str | None, history: list |
         initial.append(ModelRequest(parts=[UserPromptPart(user_text)]))
     assistant = AIMessage(conversation_id=cid, role='assistant',
         history_json=ModelMessagesTypeAdapter.dump_json(initial).decode(),
-        display_json=json.dumps({'text':'','run_id':run_id,'status':'running'},ensure_ascii=False))
+        display_json=json.dumps({'text':'','run_id':run_id,'status':'running',
+                                 'working_rounds':len(safe_round_starts(initial))},ensure_ascii=False))
     db.add(assistant)
     conv = db.get(AIConversation,cid)
     conv.updated_at = datetime.now()
@@ -101,8 +103,10 @@ def checkpoint(db, run_row, assistant, messages, events, *, status='running', er
     tools = [e for e in events if e.get('type') in ('tool_call_started','tool_call_result')]
     if status != 'running':
         tools = repair_tool_display(db, run_row.run_id, tools)
+    rounds = (len(safe_round_starts(messages)) if messages is not None
+              else metadata(assistant.display_json).get('working_rounds'))
     assistant.display_json = json.dumps({'text':text,'reasoning':reasoning,'tools':tools,
-        'run_id':run_row.run_id,'status':status,'error':error},ensure_ascii=False)
+        'run_id':run_row.run_id,'status':status,'error':error,'working_rounds':rounds},ensure_ascii=False)
     if messages is not None:
         assistant.history_json = ModelMessagesTypeAdapter.dump_json(messages).decode()
     run_row.tool_calls_json = json.dumps(tools,ensure_ascii=False)

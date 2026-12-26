@@ -71,6 +71,7 @@ export interface HotkeyControllerDeps {
   routePath(): string
   run: {
     pendingApproval: { actionId: number; outcome: string | null } | null
+    approvalLedger?: { actionId: number; outcome: string | null; stale?: boolean }[]
     isActive: boolean
     approve(actionId: number): unknown
     reject(actionId: number): unknown
@@ -90,6 +91,7 @@ export interface HotkeyControllerDeps {
   setShortcutsOpen(open: boolean): void
   /** 聚焦对话输入框（ChatInput 经 hotkeyPorts 的 provide 注册表登记） */
   focusChatInput(): void
+  chatVisible?(): boolean
   /** r 键：按当前路由刷新对应域 store（映射表未知路由时不动作） */
   reloadRoute(path: string): void
 }
@@ -140,14 +142,14 @@ export function createHotkeyController(deps: HotkeyControllerDeps): HotkeyContro
       case 'compose':
         deps.focusChatInput()
         break
-      case 'approve': {
-        const p = deps.run.pendingApproval // 守卫 5：仅审批卡挂起时
-        if (p && p.outcome === null) void deps.run.approve(p.actionId)
-        break
-      }
+      case 'approve':
       case 'deny': {
-        const p = deps.run.pendingApproval
-        if (p && p.outcome === null) void deps.run.reject(p.actionId)
+        if (deps.chatVisible?.() === false) break
+        const cards = deps.run.approvalLedger?.filter(card => !card.outcome)
+        const p = cards ? (cards.length === 1 ? cards[0] : null) : deps.run.pendingApproval
+        if (!p || p.outcome !== null) break
+        if (id === 'deny') void deps.run.reject(p.actionId)
+        else if (!cards?.[0]?.stale) void deps.run.approve(p.actionId)
         break
       }
       case 'focus-toggle':
@@ -232,6 +234,7 @@ export function createHotkeyController(deps: HotkeyControllerDeps): HotkeyContro
 
 /** App 壳层接线选项 */
 export interface UseHotkeysOptions {
+  chatVisible?(): boolean
   router: { push(path: string): unknown }
   routePath(): string
   isShortcutsOpen(): boolean
@@ -266,6 +269,7 @@ export function useHotkeys(options: UseHotkeysOptions): void {
     isShortcutsOpen: options.isShortcutsOpen,
     setShortcutsOpen: options.setShortcutsOpen,
     focusChatInput: options.focusChatInput,
+    chatVisible: options.chatVisible,
     reloadRoute: (path) => reloadMap[path]?.(),
   })
   const onKeyDown = (e: KeyboardEvent): void => controller.handle(e)

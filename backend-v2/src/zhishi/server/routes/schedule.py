@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 from zhishi.domain import settingsvc
 from zhishi.domain.schedule import conflicts as cf
 from zhishi.domain.schedule import service
-from zhishi.domain.schedule.schemas import (EventUpdate, ScheduleEntryCreate,
+from zhishi.domain.schedule.schemas import (EventCreate, EventUpdate, ScheduleEntryCreate,
                                             ScheduleEntryUpdate)
 from zhishi.server.deps import get_db
 
@@ -203,9 +203,9 @@ def range_view(start: date, days: int = Query(default=7, ge=1, le=367),
 
 
 @router.post("/events", status_code=201, response_model=EventDetailOut)
-def create_event(body: dict, db: Session = Depends(get_db)):
+def create_event(body: EventCreate, db: Session = Depends(get_db)):
     try:
-        e = service.create_event(db, **body)
+        e = service.create_event(db, **body.model_dump())
     except ValueError as ex:
         raise HTTPException(422, str(ex))
     return _event_dict(e)

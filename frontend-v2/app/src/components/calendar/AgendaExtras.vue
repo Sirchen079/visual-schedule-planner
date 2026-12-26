@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import type { EventOccurrence } from '../../api/schedule'
 import { occurrenceKey, occurrenceTime, occurrenceTitle } from '../../utils/eventPlacement'
-const props = withDefaults(defineProps<{ items: EventOccurrence[]; paper?: boolean; showDate?: boolean }>(), { paper:true, showDate:true })
+const props = withDefaults(defineProps<{ items: EventOccurrence[]; paper?: boolean; showDate?: boolean; expanded?: boolean }>(), { paper:true, showDate:true })
 const emit = defineEmits<{ open: [item: EventOccurrence] }>()
 const groups = computed(() => {
   const grouped = new Map<string, EventOccurrence[]>()
@@ -12,7 +12,7 @@ const groups = computed(() => {
 </script>
 
 <template>
-  <details v-if="items.length" class="agenda-extras" :data-paper="paper">
+  <details v-if="items.length" class="agenda-extras" :data-paper="paper" :open="expanded">
     <summary><span class="extras-title">全天、截止与其他时段</span><span class="extras-count">{{ items.length }} 项</span><span class="extras-toggle" aria-hidden="true" /></summary>
     <div class="extras-list">
       <section v-for="[date, list] in groups" :key="date" class="extras-group">

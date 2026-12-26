@@ -1,28 +1,40 @@
 <script setup lang="ts">
-/**
- * 今日视图（默认落地页夜间书房语言，消费 --bg/--ink token）：
- * - 左侧「现在」面板：衬线大时钟 + 长日期 + 下一节日程 + 今日统计（高密度 ≥3 处差异信息）
- * - 冲突警示带（--terra 系 token）：今日有冲突时出现在「现在」卡下方，可展开列出冲突项
- *   （含近 7 日窗内未来冲突日）；无冲突不渲染。数据随 loadToday 同源刷新
- * - 「今日空闲」卡：free-slots 的 ≥30 分钟整段空档列表；空态给明确文案
- * - 右侧当日时间轴（08:00–21:00，与纸质周历同轴）：暗色日程块 + 琥珀「现在」指示线
- * - 空态：真实无日程时的引导；错误：行内警告 + 重试
- * - 数据：GET /api/schedule/day + /conflicts + /free-slots（后端 RRULE 展开），挂载即拉取；
- *   run 写操作后由壳层刷新
- */
 import { computed, onMounted, ref } from 'vue'
-import { useIntervalFn } from '@vueuse/core'
+import { useElementSize, useIntervalFn } from '@vueuse/core'
 import { useScheduleStore } from '../stores/schedule'
-import type { ConflictItem, EventOccurrence } from '../api/schedule'
+import type { ConflictItem, EventDetail, EventOccurrence, EventSlot, FreeSlot } from '../api/schedule'
+import AppIcon from '../components/AppIcon.vue'
+import TaskCreator from '../components/TaskCreator.vue'
+import { useTasksStore } from '../stores/tasks'
+import { remainingSlots, todayEntries } from '../utils/today'
 import TaskDetailCard from '../components/calendar/TaskDetailCard.vue'
+import EventCreatedNotice from '../components/calendar/EventCreatedNotice.vue'
 import EventDetailCard from '../components/calendar/EventDetailCard.vue'
 import AgendaExtras from '../components/calendar/AgendaExtras.vue'
-import { fitsCalendarAxis, occurrenceKey, occurrenceTitle, occurrenceLanes } from '../utils/eventPlacement'
-import { blockPercent, hmToMinutes, hourLines, nowPercent } from '../utils/date'
+import { fitsCalendarAxis, occurrenceRange, occurrenceLanes } from '../utils/eventPlacement'
+import { hmToMinutes, hourLines, minutesToHm, nowPercent, toIsoDate } from '../utils/date'
 
 const schedule = useScheduleStore()
+const tasks = useTasksStore()
+const creatingTask = ref(false)
+const newSlot = ref<EventSlot | null>(null)
+const createdEvent = ref<EventDetail | null>(null)
+
+function openCreator(slot?: FreeSlot) {
+  const start = slot && hmToMinutes(slot.start)
+  newSlot.value = { date: toIsoDate(new Date()), start_time: slot?.start,
+    end_time: start == null ? undefined : minutesToHm(start + 30) }
+  createdEvent.value = null
+}
+function eventCreated(event: EventDetail) {
+  newSlot.value = null
+  createdEvent.value = event
+}
 const selectedItem = ref<EventOccurrence | null>(null)
-function openItem(item: EventOccurrence): void { selectedItem.value = item }
+function openItem(item: EventOccurrence): void {
+  createdEvent.value = null
+  selectedItem.value = item
+}
 
 /** 本地时钟（30s 粒度足够「现在」指示与进行中判定） */
 const now = ref(new Date())
@@ -41,105 +53,41 @@ const longDate = computed(() => {
   return `${d.getFullYear()} 年 ${d.getMonth() + 1} 月 ${d.getDate()} 日 · 星期${wd}`
 })
 
-interface TodayEntry {
-  source: EventOccurrence
-  key: string
-  title: string
-  location: string | null
-  start: string
-  end: string
-  /** 分钟数（缺时间的条目为 null，排最前） */
-  startMin: number | null
-  state: 'past' | 'now' | 'next' | 'upcoming'
-}
-
-const entries = computed<TodayEntry[]>(() => {
-  const items = schedule.today ?? []
-  const nowMin = now.value.getHours() * 60 + now.value.getMinutes()
-  const withMin = items.map((it) => {
-    const s = it.start_time ? hmToMinutes(it.start_time) : null
-    const e = it.end_time ? hmToMinutes(it.end_time) : null
-    const source: EventOccurrence = { ...it, date: it.date ?? schedule.todayDate,
-      event_id: it.event_id ?? null, start_time: it.start_time ?? null,
-      end_time: it.end_time ?? null, location: it.location ?? '', category: it.category ?? '' }
-    return {
-      source,
-      key: occurrenceKey(source),
-      title: occurrenceTitle(source),
-      location: it.location ?? null,
-      start: it.start_time ?? '--:--',
-      end: it.end_time ?? '',
-      startMin: s,
-      hasEnd: e !== null,
-      startRaw: s,
-    }
-  })
-  withMin.sort((a, b) => (a.startMin ?? -1) - (b.startMin ?? -1))
-  // 状态判定：已结束 / 进行中 / 下一节（未来最早一条）/ 未开始
-  let nextAssigned = false
-  return withMin.map((it) => {
-    if (it.source.task_status === 'done') return { ...it, state: 'past' as const }
-    if (it.startMin === null) {
-      return { source: it.source, key: it.key, title: it.title, location: it.location, start: it.start, end: it.end, startMin: null, state: 'upcoming' as const }
-    }
-    const endKnown = it.hasEnd ? (hmToMinutes(it.end) ?? it.startMin) : it.startMin
-    if (endKnown <= nowMin) {
-      return { source: it.source, key: it.key, title: it.title, location: it.location, start: it.start, end: it.end, startMin: it.startMin, state: 'past' as const }
-    }
-    if (it.startMin <= nowMin) {
-      return { source: it.source, key: it.key, title: it.title, location: it.location, start: it.start, end: it.end, startMin: it.startMin, state: 'now' as const }
-    }
-    if (!nextAssigned) {
-      nextAssigned = true
-      return { source: it.source, key: it.key, title: it.title, location: it.location, start: it.start, end: it.end, startMin: it.startMin, state: 'next' as const }
-    }
-    return { source: it.source, key: it.key, title: it.title, location: it.location, start: it.start, end: it.end, startMin: it.startMin, state: 'upcoming' as const }
-  })
-})
-
-const lanes = computed(() => occurrenceLanes(entries.value.map(e => e.source)))
+const nowMinutes = computed(() => now.value.getHours() * 60 + now.value.getMinutes())
+const entries = computed(() => todayEntries(schedule.today ?? [], schedule.todayDate, nowMinutes.value))
+const freeSlots = computed(() => remainingSlots(schedule.freeSlots ?? [], nowMinutes.value))
+const axis = ref<HTMLElement | null>(null)
+const { height: axisHeight } = useElementSize(axis)
+const lanes = computed(() => occurrenceLanes(entries.value.map(e => e.source), axisHeight.value))
 const timedEntries = computed(() => entries.value.filter(e => fitsCalendarAxis(e.source)))
 const otherEntries = computed(() => entries.value.filter(e => !fitsCalendarAxis(e.source)))
 
 const stats = computed(() => {
   const list = entries.value
-  const timed = list.filter((e) => e.startMin !== null)
   return {
     total: list.length,
-    past: timed.filter((e) => e.state === 'past').length,
-    nowCount: timed.filter((e) => e.state === 'now').length,
+    past: list.filter(e => e.state === 'past').length,
+    nowCount: list.filter(e => e.state === 'now').length,
+    overdue: list.filter(e => e.state === 'overdue').length,
+    open: list.filter(e => e.state === 'open').length,
   }
 })
 
-/** 下一节（含倒计时文案） */
 const nextEntry = computed(() => {
-  const found = entries.value.find((e) => e.state === 'next')
+  const found = entries.value.find(e => e.state === 'next')
   if (!found || found.startMin === null) return null
-  const diff = found.startMin - (now.value.getHours() * 60 + now.value.getMinutes())
-  const wait = diff > 0 ? `还有 ${Math.floor(diff / 60) > 0 ? `${Math.floor(diff / 60)} 小时 ` : ''}${diff % 60} 分钟` : ''
-  return { title: found.title, start: found.start, location: found.location, wait }
+  const diff = found.startMin - nowMinutes.value
+  const wait = [diff >= 60 ? `${Math.floor(diff / 60)} 小时` : '', diff % 60 ? `${diff % 60} 分钟` : ''].filter(Boolean).join(' ')
+  return { ...found, wait: '还有 ' + wait }
 })
-
-function blockStyle(start: string, end: string): Record<string, string> | null {
-  const bp = blockPercent(start, end)
-  if (!bp) return null
-  return { top: `${bp.top}%`, height: `${bp.height}%` }
-}
-
-function isPastBlock(end: string): boolean {
-  const e = hmToMinutes(end)
-  if (e === null) return false
-  const nowMin = now.value.getHours() * 60 + now.value.getMinutes()
-  return e <= nowMin
-}
-
-function isNowBlock(start: string, end: string): boolean {
-  const s = hmToMinutes(start)
-  const e = hmToMinutes(end)
-  if (s === null || e === null) return false
-  const nowMin = now.value.getHours() * 60 + now.value.getMinutes()
-  return s <= nowMin && nowMin < e
-}
+const daySummary = computed(() => {
+  if (schedule.error) return '未能更新今天的安排'
+  if (schedule.today === null) return '正在读取今天的安排…'
+  if (stats.value.nowCount) return `有 ${stats.value.nowCount} 项正在进行`
+  if (stats.value.open) return `还有 ${stats.value.open} 项未定时间或结束时间`
+  if (stats.value.overdue) return `有 ${stats.value.overdue} 项任务已过截止时间`
+  return stats.value.total ? '今天的安排已结束' : '今天还没有安排'
+})
 
 const hourTicks = hourLines()
 
@@ -163,25 +111,33 @@ function shortDate(iso: string): string {
 }
 
 onMounted(() => {
-  void schedule.loadToday()
+  if (!schedule.loadingToday) void schedule.loadToday()
 })
 </script>
 
 <template>
   <section class="today-view">
-    <!-- 左：「现在」面板 + 统计 -->
+    <Teleport defer to="#head-actions">
+      <button class="today-action" :aria-expanded="creatingTask" @click="creatingTask = !creatingTask">
+        <AppIcon name="plus" :size="14" />{{ creatingTask ? '收起任务' : '新建任务' }}
+      </button>
+      <button class="today-action primary" @click="openCreator()"><AppIcon name="plus" :size="14" />新建日程</button>
+    </Teleport>
     <aside class="tv-side">
       <div class="now-panel">
-        <div class="np-kicker">Now · 现在时刻</div>
+        <div class="np-kicker">现在时刻</div>
         <div class="np-clock">{{ clockText }}</div>
         <div class="np-date">{{ longDate }}</div>
-        <div v-if="nextEntry" class="np-next">
-          <span class="nx-label">下一节</span>
-          <span class="nx-title">{{ nextEntry.title }}</span>
+        <button v-if="nextEntry" class="np-next" @click="openItem(nextEntry.source)">
+          <span class="nx-label">{{ nextEntry.source.kind === 'task_due' ? '即将截止' : '下一项' }}</span>
+          <span class="nx-title">{{ nextEntry.source.title }}</span>
           <span class="nx-meta">{{ nextEntry.start }}<template v-if="nextEntry.location"> · {{ nextEntry.location }}</template></span>
-          <span v-if="nextEntry.wait" class="nx-wait">{{ nextEntry.wait }}</span>
+          <span class="nx-wait">{{ nextEntry.wait }}</span>
+        </button>
+        <div v-else-if="stats.total || schedule.error || schedule.loadingToday" class="np-next np-free">{{ daySummary }}</div>
+        <div v-if="stats.overdue && (nextEntry || stats.open || stats.nowCount)" class="deadline-alert">
+          {{ stats.overdue }} 项任务已过截止时间
         </div>
-        <div v-else class="np-next np-free">今天再无后续安排</div>
       </div>
 
       <!-- 冲突警示带（--terra 系 token）：首载检查中 / 检查失败 / 有冲突；无冲突不渲染 -->
@@ -193,22 +149,23 @@ onMounted(() => {
       <div v-else-if="schedule.loadingConflicts && schedule.conflicts === null" class="cf-band" data-state="loading">
         <div class="cf-headline">正在检查日程冲突…</div>
       </div>
-      <div v-else-if="schedule.todayConflicts.length > 0" class="cf-band" data-state="conflict">
-        <button class="cf-head" @click="conflictsOpen = !conflictsOpen">
-          <span class="cf-headline">今天有 {{ schedule.todayConflicts.length }} 组日程时间冲突</span>
+      <div v-else-if="schedule.todayConflictPairs.length || schedule.upcomingConflictDays.length" class="cf-band" data-state="conflict">
+        <button class="cf-head" :aria-expanded="conflictsOpen" @click="conflictsOpen = !conflictsOpen">
+          <span v-if="schedule.todayConflictPairs.length" class="cf-headline">今天有 {{ schedule.todayConflictPairs.length }} 组时间冲突</span>
+          <span v-else class="cf-headline">未来 6 天有 {{ schedule.upcomingConflictDays.length }} 组时间冲突</span>
           <span class="cf-toggle">{{ conflictsOpen ? '收起' : '展开' }}</span>
         </button>
         <template v-if="conflictsOpen">
-          <div class="cf-list">
-            <div v-for="(it, i) in schedule.todayConflicts" :key="`${it.event_id ?? it.entry_id ?? it.task_id ?? 'x'}-${i}`" class="cf-item">
+          <div v-for="(pair, pairIndex) in schedule.todayConflictPairs" :key="pairIndex" class="cf-list">
+            <div v-for="(it, i) in pair.items" :key="`${it.event_id ?? it.entry_id ?? it.task_id ?? 'x'}-${i}`" class="cf-item">
               <span class="cf-time">{{ it.start_time ?? '--:--' }}–{{ it.end_time ?? '--:--' }}</span>
               <span class="cf-kind">{{ conflictKind(it) }}</span>
               <span class="cf-title">{{ it.title }}</span>
             </div>
           </div>
           <div v-if="schedule.upcomingConflictDays.length > 0" class="cf-upcoming">
-            <div class="cf-up-label">近 7 日还有</div>
-            <div v-for="d in schedule.upcomingConflictDays" :key="d.date" class="cf-item">
+            <div class="cf-up-label">未来 6 天</div>
+            <div v-for="(d, i) in schedule.upcomingConflictDays" :key="i" class="cf-item">
               <span class="cf-time">{{ shortDate(d.date) }}</span>
               <span class="cf-title">{{ d.items.map((it) => it.title).join('、') }}</span>
             </div>
@@ -219,7 +176,7 @@ onMounted(() => {
       <div class="tv-stats">
         <div class="st-row">
           <span class="st-num">{{ stats.total }}</span>
-          <span class="st-lbl">今日日程</span>
+          <span class="st-lbl">今日安排</span>
         </div>
         <div class="st-row">
           <span class="st-num" :data-tone="stats.nowCount > 0 ? 'amber' : ''">{{ stats.nowCount }}</span>
@@ -233,7 +190,7 @@ onMounted(() => {
 
       <!-- 今日空闲（free-slots ≥30 分钟整段空档）：计算中 / 失败 / 空 / 有时段，四态齐全 -->
       <div class="tv-free">
-        <div class="tf-kicker">Free · 今日空闲</div>
+        <div class="tf-kicker">接下来空闲</div>
         <div v-if="schedule.loadingFreeSlots && schedule.freeSlots === null" class="tf-line">
           正在计算今日空闲…
         </div>
@@ -241,19 +198,18 @@ onMounted(() => {
           <div class="tf-line" data-tone="error">{{ schedule.freeSlotsError }}</div>
           <button class="retry" @click="schedule.loadFreeSlots()">重试</button>
         </template>
-        <div v-else-if="schedule.freeSlots !== null && schedule.freeSlots.length > 0" class="tf-slots">
-          <div v-for="(s, i) in schedule.freeSlots" :key="`${s.start}-${i}`" class="tf-slot">
-            <span class="tfs-time">{{ s.start }}–{{ s.end }}</span>
-            <span class="tfs-min">{{ s.minutes }} 分钟</span>
-          </div>
+        <div v-else-if="freeSlots.length" class="tf-slots">
+          <button v-for="slot in freeSlots" :key="slot.start" class="tf-slot" title="从这里开始安排 30 分钟，可调整时间" @click="openCreator(slot)">
+            <span class="tfs-time">{{ slot.start }}–{{ slot.end }}</span>
+            <span class="tfs-min">{{ slot.minutes }} 分钟</span>
+            <AppIcon name="plus" :size="14" />
+          </button>
+          <span class="tf-tip">点击时段安排日程</span>
         </div>
-        <div v-else class="tf-line">今日无整段空闲（≥30 分钟）</div>
+        <div v-else class="tf-line">今天的工作时段内，已无连续 30 分钟的空闲。</div>
       </div>
 
-      <div class="tv-foot">
-        <template v-if="schedule.loadingToday">正在拉取今日日程…</template>
-        <template v-else-if="schedule.lastRefreshedAt">安排变更后自动刷新</template>
-      </div>
+      <div v-if="schedule.loadingToday && schedule.today === null" class="tv-foot" role="status">正在加载…</div>
 
       <div v-if="schedule.error" class="tv-error">
         <span>{{ schedule.error }}</span>
@@ -263,25 +219,27 @@ onMounted(() => {
 
     <!-- 右：当日时间轴 -->
     <div class="tv-main">
-      <AgendaExtras :items="otherEntries.map(e => e.source)" :paper="false" :show-date="false" @open="openItem" />
+      <TaskCreator :open="creatingTask" today @created="creatingTask = false" @cancel="creatingTask = false" />
+      <div v-if="creatingTask && tasks.actionError" class="tv-error" role="alert">{{ tasks.actionError }}</div>
+      <EventCreatedNotice v-if="createdEvent" :event="createdEvent" @close="createdEvent = null" />
+      <AgendaExtras :items="otherEntries.map(e => e.source)" expanded :paper="false" :show-date="false" @open="openItem" />
       <div class="tv-axis">
         <div class="gutter">
           <span v-for="t in hourTicks" :key="t.hm" :style="{ top: `${t.pct}%` }">{{ t.hm }}</span>
         </div>
-        <div class="col" :data-empty="entries.length === 0">
+        <div ref="axis" class="col" :data-empty="!timedEntries.length">
           <!-- 日程块 -->
           <template v-for="e in timedEntries" :key="e.key">
             <div
-              v-if="blockStyle(e.start, e.end)"
-              class="ev" role="button" tabindex="0" :title="`${e.title} · 查看详情`"
+              class="ev" role="button" tabindex="0" :title="`${e.title} · ${occurrenceRange(e.source)}`" :aria-label="`${e.title}，${occurrenceRange(e.source)}`"
               @click="openItem(e.source)" @keydown.enter.prevent="openItem(e.source)" @keydown.space.prevent="openItem(e.source)"
-              :style="[blockStyle(e.start, e.end)!, lanes[e.key]]"
-              :data-state="isNowBlock(e.start, e.end) ? 'now' : isPastBlock(e.end) ? 'past' : 'todo'"
+              :style="lanes[e.key]"
+              :data-state="e.state" :data-open-end="!e.end"
             >
-              <div class="ev-title">{{ e.title }}</div>
+              <div class="ev-title"><time>{{ e.start }}</time>{{ e.title }}<small v-if="!e.end"> · 结束未定</small></div>
               <div v-if="e.location" class="ev-room">{{ e.location }}</div>
-              <div class="ev-time">{{ e.start }}–{{ e.end }}</div>
-              <span v-if="isNowBlock(e.start, e.end)" class="ev-live">进行中</span>
+              <div class="ev-time">{{ occurrenceRange(e.source) }}</div>
+              <span v-if="e.state === 'now'" class="ev-live">进行中</span>
             </div>
           </template>
 
@@ -297,20 +255,36 @@ onMounted(() => {
           </div>
 
           <!-- 空态 -->
-          <div v-if="!schedule.loadingToday && entries.length === 0" class="tv-empty">
-            <div class="te-mark">今日无日程</div>
-            <p class="te-line">今天的日程、任务排期和截止事项会显示在这里。</p>
+          <div v-if="!schedule.loadingToday && !schedule.error && !entries.length && !creatingTask" class="tv-empty">
+            <div class="te-mark">今天还没有安排</div>
+            <p class="te-line">可以先记一件今天要做的事。</p>
+            <button class="today-action" @click="creatingTask = true"><AppIcon name="plus" :size="14" />添加今日任务</button>
           </div>
         </div>
       </div>
     </div>
     <TaskDetailCard :task-id="selectedItem?.task_id ?? null" :occurrence-date="selectedItem?.date" @close="selectedItem = null" />
-    <EventDetailCard :event-id="selectedItem?.event_id ?? null" :occurrence-date="selectedItem?.date" @close="selectedItem = null" />
+    <EventDetailCard :event-id="selectedItem?.event_id ?? null" :occurrence-date="selectedItem?.date" :new-slot="newSlot"
+      @created="eventCreated" @close="selectedItem = null; newSlot = null" />
   </section>
 </template>
 
 <style scoped>
-.ev { cursor: pointer; }
+.ev { cursor: pointer; container-type: size; }
+.today-action {
+  display: inline-flex; gap: 4px; align-items: center; padding: 6px 12px;
+  background: var(--bg-raise); border: 1px solid var(--line-2); border-radius: var(--radius-pill);
+  font-size: 12.5px; color: var(--ink-2); white-space: nowrap;
+}
+.today-action.primary { background: var(--btn-new-bg); border-color: transparent; color: var(--btn-new-text); font-weight: 600; }
+.today-action.primary:hover { background: var(--btn-new-bg-hover); }
+.today-action:hover { border-color: var(--amber-border); }
+.created { margin-bottom: 8px; }
+.creator { margin-bottom: 14px; }
+.deadline-alert { color: var(--terra-soft); font-size: 12px; margin-top: 8px; }
+.cf-list + .cf-list { border-top: 1px dashed var(--terra-dashed); padding-top: 8px; }
+button.np-next { width: 100%; text-align: left; overflow-wrap: anywhere; }
+button.np-next:hover .nx-title { color: var(--amber-soft); }
 
 .today-view {
   flex: 1;
@@ -321,9 +295,9 @@ onMounted(() => {
 
 /* ---- 左栏 ---- */
 .tv-side {
-  width: 288px;
+  width: clamp(250px, 33cqi, 300px);
   flex: none;
-  padding: 22px 18px 18px 22px;
+  padding: clamp(14px, 2cqi, 22px) clamp(12px, 1.8cqi, 18px);
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -371,7 +345,7 @@ onMounted(() => {
 .np-free {
   font-size: 12.5px;
   color: var(--ink-3);
-  font-style: italic;
+  line-height: 1.6;
 }
 .nx-label {
   font-family: var(--mono);
@@ -571,9 +545,14 @@ onMounted(() => {
   flex-direction: column;
   gap: 5px;
 }
+.tf-slot:hover { background: var(--amber-wash); }
+.tf-tip { color: var(--ink-3); font-size: 11.5px; }
 .tf-slot {
   display: flex;
-  align-items: baseline;
+  padding: 6px 4px;
+  border-radius: var(--radius-s);
+  color: var(--amber-dim);
+  align-items: center;
   justify-content: space-between;
   gap: 8px;
 }
@@ -599,15 +578,18 @@ onMounted(() => {
 
 /* ---- 右栏：当日时间轴（与纸质周历同轴 08:00–21:00） ---- */
 .tv-main {
+  display: flex;
+  flex-direction: column;
   flex: 1;
   min-width: 0;
   min-height: 0;
   padding: 18px 20px 18px;
   overflow: auto;
 }
+.tv-main > :not(.tv-axis) { flex: none; }
 .tv-axis {
-  height: 100%;
-  min-height: 560px;
+  flex: 1;
+  min-height: 348px;
   display: grid;
   grid-template-columns: 42px 1fr;
 }
@@ -638,16 +620,17 @@ onMounted(() => {
   background: var(--bg-raise);
   border: 1px solid var(--line-2);
   border-radius: var(--radius-s);
-  padding: 7px 11px;
+  padding: 3px 8px;
   overflow: hidden;
   display: flex;
   flex-direction: column;
   gap: 1px;
 }
 .ev[data-state='past'] {
-  opacity: 0.5;
+  opacity: 0.76;
 }
 .ev[data-state='now'] {
+  z-index: 4;
   border-color: var(--amber-dim);
   box-shadow: var(--shadow-now);
 }
@@ -657,6 +640,8 @@ onMounted(() => {
   color: var(--ink);
   line-height: 1.3;
 }
+.ev-title time { display: none; margin-right: 6px; font: 11px var(--mono); color: var(--ink-2); }
+.ev-title small { font-size: 11px; font-weight: 400; color: var(--ink-3); }
 .ev-room {
   font-family: var(--mono);
   font-size: 11.5px;
@@ -671,7 +656,9 @@ onMounted(() => {
 .ev-live {
   position: absolute;
   right: 9px;
-  top: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  line-height: 14px;
   font-size: 11px;
   font-weight: 600;
   color: var(--amber-soft);
@@ -680,7 +667,23 @@ onMounted(() => {
   padding: 1px 8px;
 }
 
+.ev[data-open-end="true"] { border-style: dashed; }
+.ev-title, .ev-time, .ev-room { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: none; }
+.ev-time { order: 1; }
+@container (height < 53px) { .ev-room { display: none; } }
+.ev-room { order: 2; }
+.ev[data-state="now"] .ev-title { padding-right: 60px; }
+@container (height < 34px) {
+  .ev-time, .ev-room { display: none; }
+  .ev-title { font-size: 12px; }
+}
+@container (height < 34px) and (width >= 114px) { .ev-title time { display: inline; } }
+@container (width < 150px) {
+  .ev-live { display: none; }
+  .ev[data-state="now"] .ev-title { padding-right: 0; }
+}
 .nowline {
+  pointer-events: none;
   position: absolute;
   left: 0;
   right: 0;
@@ -700,7 +703,7 @@ onMounted(() => {
 }
 .nl-label {
   position: absolute;
-  right: 6px;
+  left: -46px;
   top: -10px;
   font-family: var(--mono);
   font-size: 10.5px;
@@ -718,20 +721,26 @@ onMounted(() => {
 
 .tv-empty {
   position: absolute;
-  inset: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 6px;
   text-align: center;
-  padding: 0 40px;
+  padding: 0 14px;
+  z-index: 4;
+  inset: 50% auto auto 50%;
+  width: min(340px, 100%);
+  transform: translate(-50%, -50%);
+  background: var(--bg-app);
+  padding-block: 18px;
+  border-radius: var(--radius-l);
 }
 .te-mark {
   font-family: var(--serif);
-  font-size: 24px;
+  font-size: 22px;
   font-weight: 600;
-  letter-spacing: 0.14em;
+  letter-spacing: 0.04em;
   color: var(--ink-2);
   margin-bottom: 8px;
 }

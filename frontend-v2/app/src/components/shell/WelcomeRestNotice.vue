@@ -8,6 +8,7 @@ type NoticeKind = 'welcome' | 'rest'
 const focus = useFocusStore()
 const now = ref(Date.now())
 let clockTimer: ReturnType<typeof setInterval> | null = null
+let welcomeTimer: ReturnType<typeof setTimeout> | undefined
 const dismissedWelcome = ref('')
 const dismissedRest = ref<number | null>(null)
 const switching = ref(false)
@@ -77,11 +78,20 @@ function restoreDismissed(): void {
 
 watch(() => focus.current?.id, restoreDismissed, { immediate: true })
 
+function pauseDismiss() { clearTimeout(welcomeTimer) }
+function scheduleDismiss() {
+  clearTimeout(welcomeTimer)
+  if (activeKind.value === 'welcome' && !actionError.value)
+    welcomeTimer = setTimeout(() => { dismissedWelcome.value = welcomeKey.value }, 8000)
+}
+watch([welcomeKey, activeKind, actionError], scheduleDismiss)
 onMounted(() => {
+  scheduleDismiss()
   // 时段只需分钟级精度；独立于壳层时钟，组件单独挂载时也能正确跨时段更新。
   clockTimer = setInterval(() => { now.value = Date.now() }, 60_000)
 })
 onUnmounted(() => {
+  clearTimeout(welcomeTimer)
   if (clockTimer !== null) clearInterval(clockTimer)
   clockTimer = null
 })
@@ -89,7 +99,9 @@ onUnmounted(() => {
 
 <template>
   <Transition name="notice-slide">
-    <aside v-if="visible" class="rest-notice" :data-kind="activeKind" role="status" aria-live="polite">
+    <aside v-if="visible" class="rest-notice" :data-kind="activeKind" role="status" aria-live="polite"
+      @mouseenter="pauseDismiss" @mouseleave="scheduleDismiss"
+      @focusin="pauseDismiss" @focusout="scheduleDismiss">
       <span class="notice-mark" aria-hidden="true"><AppIcon :name="activeKind === 'rest' ? 'timer' : 'spark'" :size="18" /></span>
       <div class="notice-copy">
         <strong>{{ title }}</strong>
@@ -121,6 +133,14 @@ onUnmounted(() => {
   box-shadow: var(--shadow-panel), 0 0 0 1px var(--amber-wash);
 
 }
+.rest-notice[data-kind='welcome'] {
+  position: static; width: auto; min-width: 0; padding: 0; gap: 6px; transform: none;
+  background: none; border: 0; box-shadow: none; flex-wrap: nowrap;
+}
+.rest-notice[data-kind='welcome'] .notice-mark { background: none; width: 20px; }
+.rest-notice[data-kind='welcome'] strong { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rest-notice[data-kind='welcome'] .notice-copy p { display: none; }
+.rest-notice[data-kind='welcome'] .notice-close { width: 28px; height: 28px; }
 .rest-notice[data-kind='rest'] { border-color: var(--amber); background: color-mix(in srgb, var(--bg-raise) 90%, var(--amber) 10%); }
 .notice-mark { flex: none; width: 32px; height: 32px; display: grid; place-items: center; color: var(--amber-soft); background: var(--amber-wash); border-radius: var(--radius-s); }
 .notice-copy { min-width: 0; flex: 1; }

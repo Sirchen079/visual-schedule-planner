@@ -11,7 +11,8 @@ from pydantic import BaseModel, Field, SecretStr, field_validator, model_validat
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from zhishi.agent.permissions import IRREVOCABLE_TOOLS
+from zhishi.agent.permissions import DAY_WRITES, grant_available
+from zhishi.agent.approval_preview import current_day_review
 from zhishi.agent.providers import build_model  # 测试 monkeypatch 锚点
 from zhishi.agent.providers import ReasoningEffort, PromptCacheMode, validate_reasoning_effort, validate_prompt_cache
 from zhishi.agent.runtime import AgentRuntime
@@ -336,10 +337,10 @@ async def _stream_response(event_aiter, app, run_id: str,
 
 def _raw_conversation_history(db: Session, cid: int):
     from pydantic_ai.messages import ModelMessagesTypeAdapter
-    last = db.scalars(select(AIMessage).where(
+    history = db.scalar(select(AIMessage.history_json).where(
         AIMessage.conversation_id == cid,
-        AIMessage.history_json != "[]").order_by(AIMessage.id.desc())).first()
-    return ModelMessagesTypeAdapter.validate_json(last.history_json) if last else None
+        AIMessage.history_json != "[]").order_by(AIMessage.id.desc()).limit(1))
+    return ModelMessagesTypeAdapter.validate_json(history) if history else None
 
 
 def load_conversation_history(db: Session, cid: int, config: AIConfig | None = None):
@@ -700,8 +701,9 @@ def list_conversations(db: Session = Depends(get_db)):
 def conversation_detail(cid: int, db: Session = Depends(get_db)):
     if db.get(AIConversation, cid) is None:
         raise HTTPException(404, '会话不存在')
-    rows = db.scalars(select(AIMessage).where(AIMessage.conversation_id == cid)
-                      .order_by(AIMessage.id)).all()
+    # 每条助手消息都带一份完整上下文。对话面板只展示该条消息的正文与工具记录。
+    rows = db.execute(select(AIMessage.id, AIMessage.role, AIMessage.display_json, AIMessage.created_at)
+                      .where(AIMessage.conversation_id == cid).order_by(AIMessage.id))
     from zhishi.agent.user_input import to_read
     from zhishi.domain.models import AIUserInput
     questions = {}
@@ -979,9 +981,12 @@ async def approve_action(action_id: int, request: Request, body: dict | None = N
         raise HTTPException(404, "审批不存在或已结案")
     if action.conversation_id in request.app.state.active_runs:
         raise HTTPException(409, '本轮仍在保存，请稍后处理审批。')
-    if (body or {}).get("grant_always") and action.tool_name in IRREVOCABLE_TOOLS:
+    if (body or {}).get("grant_always") and not grant_available(action.tool_name):
         # 不可豁免高危操作不得建「始终允许」，整请求拒绝（不改任何状态）
         raise HTTPException(400, "不可豁免操作不支持始终允许")
+    if action.tool_name in DAY_WRITES and current_day_review(
+            db, action, json.loads(action.args_json)).get('stale'):
+        raise HTTPException(409, '记录已变更。请拒绝旧操作，重新核对当前内容。')
     action.status, action.resolved_at = "confirmed", datetime.now()
     if (body or {}).get("grant_always"):
         from zhishi.domain.models import AIToolGrant
@@ -1136,6 +1141,12 @@ async def resume_stream(cid: int, request: Request):
                 if a.status not in ('answered', 'skipped'):
                     raise HTTPException(409, '问题还没有可用于恢复的答案')
                 results.calls[a.tool_call_id] = json.loads(a.answer_json)
+            elif a.status == 'confirmed' and a.tool_name in DAY_WRITES:
+                args = json.loads(a.args_json)
+                override = ({'name': a.tool_name, 'arguments': args}
+                            if needed[a.tool_call_id] == 'execute_tool' else args)
+                results.approvals[a.tool_call_id] = ToolApproved(override_args=override)
+                results.metadata[a.tool_call_id] = {'day_version': a.grant_token}
             else:
                 results.approvals[a.tool_call_id] = (
                     ToolApproved() if a.status == "confirmed"

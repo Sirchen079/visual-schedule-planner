@@ -46,8 +46,8 @@ export const SHORTCUTS: ShortcutDef[] = [
     desc: '分层关闭：速查浮层 → 通知面板/番茄钟表单 → 域内浮层 → 取消 run',
     combos: ['esc'],
   },
-  { id: 'approve', group: 'global', keys: 'y', desc: '批准挂起的审批动作（仅审批卡挂起时）', combos: ['y'] },
-  { id: 'deny', group: 'global', keys: 'n', desc: '拒绝挂起的审批动作（仅审批卡挂起时）', combos: ['n'] },
+  { id: 'approve', group: 'global', keys: 'y', desc: '批准操作（对话已展开且只有一项待审批时）', combos: ['y'] },
+  { id: 'deny', group: 'global', keys: 'n', desc: '拒绝操作（对话已展开且只有一项待审批时）', combos: ['n'] },
   {
     id: 'focus-toggle',
     group: 'global',

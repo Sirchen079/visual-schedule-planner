@@ -82,6 +82,7 @@ export const useConversationStore = defineStore('conversation', {
     sending: false, viewVersion: 0, initialized: false, initializing: false,
     surface: typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('widget') === '1' ? 'widget' : 'main',
     workspaceRevision: 0, savingWorkspace: false, workspaceDirty: false,
+    workspaceTimer: undefined as ReturnType<typeof setTimeout> | undefined,
     persistenceError: null as string | null,
     sessionState: null as ConversationState | null, syncing: false,
     /** 当前会话的待发队列：run 进行中入队的消息，run 正常收敛后自动依次续发。 */
@@ -141,21 +142,27 @@ export const useConversationStore = defineStore('conversation', {
       this.draftText = draft?.text ?? ''
       this.draftAttachments = draft?.attachments.map(a => ({ ...a })) ?? []
     },
-    saveDraft(): void {
+    saveDraft(typing = false): void {
       this.rememberDraft()
-      if (!this.initialized) return
-      this.workspaceDirty = true
-      void this.flushWorkspace()
+      this.queueWorkspace(typing)
     },
     saveQuestionDraft(id: number, answers: Record<string, UserAnswer> | null): void {
       if (answers) this.questionDrafts[String(id)] = JSON.parse(JSON.stringify(answers))
       else delete this.questionDrafts[String(id)]
+      this.queueWorkspace(answers !== null)
+    },
+    queueWorkspace(typing: boolean): void {
       if (!this.initialized) return
       this.workspaceDirty = true
-      void this.flushWorkspace()
+      // 输入期间只更新内存。切换会话、发送或增删附件时立即提交整个窗口的最新状态。
+      if (!typing) { void this.flushWorkspace(); return }
+      clearTimeout(this.workspaceTimer)
+      this.workspaceTimer = setTimeout(() => void this.flushWorkspace(), 300)
     },
     async flushWorkspace(): Promise<void> {
-      if (this.savingWorkspace || !this.initialized) return
+      clearTimeout(this.workspaceTimer)
+      this.workspaceTimer = undefined
+      if (this.savingWorkspace || !this.initialized || !this.workspaceDirty) return
       this.savingWorkspace = true
       try {
         while (this.workspaceDirty) {
@@ -192,6 +199,7 @@ export const useConversationStore = defineStore('conversation', {
           const folders = await listFolders(id)
           if (this.viewVersion === version) this.folders = folders
         } catch { if (this.viewVersion === version) this.folders = [] }
+        if (this.viewVersion !== version) return
         this.sessionState = null
         this.loadQueue() // 载入目标会话的待发队列
         this.loadDraft(id)
@@ -247,7 +255,12 @@ export const useConversationStore = defineStore('conversation', {
       this.syncing = true
       try {
         const state = await getConversationState(cid)
-        const messages = await getConversationMessages(cid)
+        // 其他窗口仍可能增量写入正在执行的回复。仅在已停止写入且状态未变时复用本地正文。
+        const previous = this.sessionState
+        const unchanged = !state.active_run_id && state.status !== 'running' &&
+          state.message_count === this.messages.length && previous?.conversation_id === cid &&
+          JSON.stringify(state) === JSON.stringify(previous)
+        const messages = unchanged ? this.messages : await getConversationMessages(cid)
         if (this.activeId !== cid || this.viewVersion !== version || this.sending || run.hasLiveStream()) return
         this.messages = messages
         this.dedupeSteered()
@@ -259,7 +272,8 @@ export const useConversationStore = defineStore('conversation', {
     async sendMessage(message: string, opts: SendMessageOptions = {}): Promise<void> {
       const run = useRunStore()
       this.armQueueDispatch()
-      if (this.sending) return // 发送进行中：维持原行为（静默忽略，不重复入队）
+      if (this.sending || run.connecting) return
+      if (run.conversationId === this.activeId && (run.phase === 'awaiting_approval' || run.phase === 'awaiting_input')) return
       if (run.isActive && run.conversationId === this.activeId && this.activeId !== null) {
         // 本地 run 活跃：运行中插话（steering）——下一次工具调用结束后的模型请求前注入当轮，
         // 模型即席消化；409（run 恰好已结束）/异常时在 steerMessage 内回退常规发送
@@ -297,6 +311,8 @@ export const useConversationStore = defineStore('conversation', {
           this.brainstormModes[String(id)] = opts.brainstormMode ?? false
           if (conversationId === null) delete this.brainstormModes.new
           accepted = true
+          // 首条消息已受理，后续输入可以补充到正在运行的这一轮。
+          this.sending = false
           if (this.viewVersion === version) {
             if (this.draftText.trim() === message) this.draftText = ''
             this.draftAttachments = this.draftAttachments.filter(a => !attachments.some(sent => sent.id === a.id))
@@ -323,7 +339,7 @@ export const useConversationStore = defineStore('conversation', {
       const run = useRunStore()
       setSteerAcceptedListener(ev => this.onSteerAccepted(ev))
       watch(
-        () => [run.isActive, run.phase, this.remoteRunId] as const,
+        () => [run.isActive || run.hasLiveStream(), run.phase, this.remoteRunId] as const,
         (cur, prev) => {
           const wasBusy = prev[0] || !!prev[2]
           const isBusy = cur[0] || !!cur[2]

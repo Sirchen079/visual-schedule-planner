@@ -222,6 +222,15 @@ class JournalEntry(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, onupdate=datetime.now)
 
 
+class JournalDraft(Base):
+    """编辑器的本地草稿，独立于日记查询、统计和助手工具。"""
+    __tablename__ = "journal_drafts"
+    date: Mapped[date] = mapped_column(Date, primary_key=True)
+    content: Mapped[str] = mapped_column(Text)
+    mood: Mapped[str | None] = mapped_column(String(20))
+    base_updated_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
 class TimeLog(Base):
     __tablename__ = "time_logs"
     id: Mapped[int] = mapped_column(primary_key=True)

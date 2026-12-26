@@ -38,6 +38,7 @@ export function buildTimeline({ messages, sentEchoAttachments = [], run, activeC
   const items: ThreadItem[] = []
   const visibleRun = !!run.conversationId && (activeConversationId === undefined || run.conversationId === activeConversationId)
   const hasLiveContent = !!(run.sentMessage || run.segments.length || run.toolCalls.length)
+  const latestAssistant = [...messages].reverse().find(m => m.role === 'assistant')
   for (const m of messages) {
     if (visibleRun && hasLiveContent && run.runId && (m.display.run_id === run.runId || run.renderedRunIds?.includes(m.display.run_id ?? ''))) continue
     if (m.role === 'user') {
@@ -48,7 +49,16 @@ export function buildTimeline({ messages, sentEchoAttachments = [], run, activeC
         attachments: (m.display.attachments ?? []).map((a) => ({ id: a.id, name: a.name })),
       })
     } else {
-      items.push({ kind: 'history-assistant', id: m.id, text: m.display.text, display: m.display })
+      let display = m.display
+      // 续跑另存一条回复，审批前的占位记录只保留已有正文、问题和已执行工具。
+      const waiting = display.status === 'awaiting_approval' || display.status === 'awaiting_input'
+      if (waiting && (m !== latestAssistant || (visibleRun && hasLiveContent && run.runId && run.runId !== display.run_id))) {
+        const completed = new Set(display.tools?.filter(e => e.type === 'tool_call_result').map(e => e.call_id))
+        const tools = display.tools?.filter(e => completed.has(e.call_id))
+        if (!display.text && !display.reasoning && !display.questions?.length && !tools?.length) continue
+        display = { ...display, status: undefined, tools }
+      }
+      items.push({ kind: 'history-assistant', id: m.id, text: display.text, display })
     }
   }
   if (!run.conversationId || (activeConversationId !== undefined && run.conversationId !== activeConversationId)) return items

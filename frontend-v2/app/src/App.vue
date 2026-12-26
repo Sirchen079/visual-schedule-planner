@@ -2,7 +2,7 @@
 /**
  * 应用布局、导航与全局交互。负责快捷键注册、浮层管理和执行后的数据刷新。
  */
-import { computed, nextTick, onMounted, onUnmounted, provide, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, provide, ref, watch } from 'vue'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 import AppIcon, { type IconName } from './components/AppIcon.vue'
 import ProjectLink from './components/ProjectLink.vue'
@@ -12,7 +12,6 @@ import AppUpdate from './components/shell/AppUpdate.vue'
 import FocusBar from './components/shell/FocusBar.vue'
 import WelcomeRestNotice from './components/shell/WelcomeRestNotice.vue'
 import ShortcutsOverlay from './components/shell/ShortcutsOverlay.vue'
-import HelpCenter from './components/help/HelpCenter.vue'
 import { useHelpStore } from './stores/help'
 import { FEATURE_LESSONS, FEATURE_START } from './content/features'
 import { useHotkeys } from './composables/useHotkeys'
@@ -26,6 +25,7 @@ import { useTasksStore } from './stores/tasks'
 import { useGoalsStore } from './stores/goals'
 import { useHabitsStore } from './stores/habits'
 import { useJournalStore } from './stores/journal'
+import { useSettingsStore } from './stores/settings'
 import { useLibraryStore } from './stores/library'
 import { routes } from './router'
 import type { NavMeta } from './router'
@@ -48,8 +48,8 @@ const ICON_BY_ROUTE: Record<string, IconName> = {
 }
 
 const navMeta = (r: (typeof routes)[number]): NavMeta => (r.meta as unknown as NavMeta | undefined) ?? { title: '', group: 'main' }
-const navMain = computed(() => routes.filter((r) => navMeta(r).group === 'main'))
-const navAux = computed(() => routes.filter((r) => navMeta(r).group === 'aux'))
+const navMain = computed(() => routes.filter((r) => r.meta?.group === 'main'))
+const navAux = computed(() => routes.filter((r) => r.meta?.group === 'aux'))
 
 const route = useRoute()
 /** router 未 ready 时 route.name 为 undefined（find 结果可能为空），需容错。 */
@@ -76,6 +76,7 @@ const clock = computed(() => {
 const conversationStore = useConversationStore()
 const notificationsStore = useNotificationsStore()
 const focusStore = useFocusStore()
+const HelpCenter = defineAsyncComponent(() => import('./components/help/HelpCenter.vue'))
 const help = useHelpStore()
 onMounted(() => {
   void help.initialize()
@@ -85,8 +86,6 @@ onMounted(() => {
   document.addEventListener('visibilitychange', refreshLocalClock)
   window.addEventListener('zhishi:tasks-changed', refreshDesktopTasks)
   window.addEventListener('focus', refreshDesktopTasks)
-  void conversationStore.refresh()
-  void scheduleStore.loadToday() // 预热今日视图（默认落地页）
   notificationsStore.startPolling() // 通知未读数 30s 轮询（页面隐藏时暂停）
   void focusStore.init() // 恢复进行中的番茄钟 + 今日累计
   narrowMQ.addEventListener('change', onNarrowMQChange) // 断点穿越复位抽屉态
@@ -152,19 +151,30 @@ provide(CHAT_FOCUS_KEY, {
   },
 } satisfies ChatFocusRegistry)
 
-/* ---- 窄屏（<1000px）对话抽屉 ----
- * ≥1000px：对话列常驻 570px（现状，零改动）；<1000px：ChatPanel 不占 flex 位，
- * 内容区占满导航轨以外全部宽度，对话列由 isNarrow + chatDrawerOpen 两状态驱动成
- * fixed 抽屉（定位/层谱样式在 ChatPanel 的 .chat-as-drawer，开关入口在导航轨）。
- * 断点穿越即复位抽屉态：宽屏无抽屉概念，从宽拉窄时默认关。 */
-const narrowMQ = window.matchMedia('(max-width: 999px)')
+// 宽屏记住用户的选择。窄屏单独控制抽屉，切换栏目后还给当前页完整宽度。
+const settings = useSettingsStore()
+const narrowMQ = window.matchMedia('(max-width: 1119px)')
 const isNarrow = ref(narrowMQ.matches)
 const chatDrawerOpen = ref(false)
-watch(() => [help.tourOpen, help.tourStep, help.tourPhase], () => {
-  if (help.tourOpen && help.tourStep >= FEATURE_START) {
-    chatDrawerOpen.value = FEATURE_LESSONS[help.tourStep - FEATURE_START]?.id === 'chat' && help.tourPhase === 'page'
-  }
-})
+const chatToggle = ref<HTMLButtonElement>()
+const chatPanel = ref<InstanceType<typeof ChatPanel>>()
+const chatTour = computed(() => help.tourOpen && help.tourPhase === 'page' &&
+  FEATURE_LESSONS[help.tourStep - FEATURE_START]?.id === 'chat')
+const chatVisible = computed(() => chatTour.value || (isNarrow.value ? chatDrawerOpen.value : !settings.chatCollapsed))
+const pendingCount = computed(() => runStore.pendingApprovalCount +
+  runStore.questionRequests.filter(q => q.status === 'pending').length)
+function setChat(open: boolean) {
+  if (isNarrow.value) chatDrawerOpen.value = open
+  else void settings.setChatCollapsed(!open)
+}
+function closeChat() {
+  setChat(false)
+  void nextTick(() => chatToggle.value?.focus())
+}
+watch(() => [route.path, route.query.conversation] as const, ([, id], old) => {
+  if (/^[1-9]\d*$/.test(String(id))) setChat(true)
+  else if (old && old[0] !== route.path) chatDrawerOpen.value = false
+}, { immediate: true })
 const onNarrowMQChange = (e: MediaQueryListEvent): void => {
   isNarrow.value = e.matches
   chatDrawerOpen.value = false
@@ -176,7 +186,7 @@ watch(
   () => isNarrow.value && chatDrawerOpen.value,
   (open) => {
     if (open) {
-      deregChatDrawerEsc = registerEscLayer({ tier: 2, close: () => (chatDrawerOpen.value = false) })
+      deregChatDrawerEsc = registerEscLayer({ tier: 2, close: closeChat })
     } else {
       deregChatDrawerEsc?.()
       deregChatDrawerEsc = null
@@ -184,13 +194,8 @@ watch(
   },
 )
 
-/** 传给 ChatPanel 的抽屉态 class（fallthrough 合并到 .chat 根元素；宽屏不加任何 class）。 */
-const chatPanelClass = computed(() => {
-  if (!isNarrow.value) return undefined
-  return chatDrawerOpen.value ? 'chat-as-drawer' : 'chat-drawer-hidden'
-})
-
 useHotkeys({
+  chatVisible: () => !!chatPanel.value?.approvalVisible() && runStore.conversationId === conversationStore.activeId,
   router,
   routePath: () => route.path,
   isShortcutsOpen: () => shortcutsOpen.value,
@@ -198,13 +203,7 @@ useHotkeys({
     shortcutsOpen.value = open
   },
   focusChatInput: () => {
-    // 窄屏且抽屉关着：先开抽屉再聚焦（display:none 下 textarea 无法聚焦，
-    // 且 Vue 的 class 切换在 nextTick 落 DOM，须等一拍）；宽屏/已开则直聚焦（现状不变）。
-    if (!isNarrow.value || chatDrawerOpen.value) {
-      chatFocusFn.value?.()
-      return
-    }
-    chatDrawerOpen.value = true
+    if (!chatVisible.value) setChat(true)
     void nextTick(() => chatFocusFn.value?.())
   },
 })
@@ -241,16 +240,12 @@ watch(
       </div>
       <div class="brandname">知时</div>
 
-      <!-- 窄屏（<1000px）对话抽屉开关：宽屏对话列常驻，本按钮 display:none，导航轨像素级不变 -->
-      <button
-        class="nav-ic nav-chat-toggle"
-        :class="{ 'drawer-active': isNarrow && chatDrawerOpen }"
-        title="对话"
-        aria-label="对话"
-        :aria-expanded="isNarrow ? chatDrawerOpen : undefined"
-        @click="chatDrawerOpen = !chatDrawerOpen"
-      >
+      <button ref="chatToggle" class="nav-ic nav-chat-toggle"
+        :class="{ 'drawer-active': chatVisible }" :title="chatVisible ? '收起对话' : '打开对话 (C)'"
+        aria-label="对话" :aria-expanded="chatVisible" aria-controls="assistant-panel"
+        @click="setChat(!chatVisible)">
         <AppIcon name="chat" />
+        <span v-if="pendingCount && !chatVisible" class="nav-badge" role="status" :aria-label="`${pendingCount} 项等待处理`">{{ pendingCount }}</span>
       </button>
 
       <div class="nav-group">
@@ -285,43 +280,33 @@ watch(
       </div>
     </nav>
 
-    <!-- ② AI 对话列：≥1000px 常驻；<1000px 为抽屉（class 驱动，见 ChatPanel），开启时铺背衬 -->
-    <div
-      v-if="isNarrow && chatDrawerOpen"
-      class="chat-drawer-backdrop"
-      aria-hidden="true"
-      @click="chatDrawerOpen = false"
-    />
-    <ChatPanel :class="chatPanelClass" />
-
-    <!-- ③ 标签内容区 -->
-    <main class="content">
+    <div v-if="isNarrow && chatVisible" class="chat-drawer-backdrop" aria-hidden="true" @click="closeChat" />
+    <ChatPanel ref="chatPanel" id="assistant-panel" :visible="chatVisible" :class="{ 'chat-as-drawer': isNarrow }" @close="closeChat" />
+    <main class="content" :inert="isNarrow && chatVisible">
       <header class="content-head">
         <span class="ch-title">{{ headTitle }}</span>
         <span class="ch-note">{{ headNote }}</span>
         <div class="ch-right">
           <div id="head-actions" class="head-actions" />
-          <button class="help-launcher" @click="help.openGuide()"><AppIcon name="journal" :size="15" />使用教程</button>
+          <button class="help-launcher" title="使用教程" aria-label="使用教程" @click="help.openGuide()"><AppIcon name="journal" :size="15" /><span>使用教程</span></button>
           <ProjectLink />
           <NotificationBell />
-          <span class="clock">{{ clock }}</span>
-          <span class="chip-amber" title="记录保存在本机；使用外部 AI 时，相关消息和附件会发送给所配置的模型服务。">本地保存 · AI 按需连接</span>
         </div>
       </header>
       <div class="content-body">
         <RouterView />
       </div>
+      <footer class="workspace-foot">
+        <span class="clock">{{ clock }}</span>
+        <WelcomeRestNotice />
+        <span class="storage" title="记录保存在本机。使用外部 AI 时，相关消息和附件会发送给所配置的模型服务。">本地保存 · AI 按需连接</span>
+        <FocusBar />
+      </footer>
     </main>
-
-    <!-- 番茄钟浮动条：壳层右下 fixed，全页面可见 -->
-    <FocusBar />
-
-    <!-- 时段问候与连续专注休息提醒 -->
-    <WelcomeRestNotice />
 
     <!-- 快捷键速查浮层：? / Ctrl+/ 开关，Esc 或点击背板关闭（均由 useHotkeys 分发） -->
     <ShortcutsOverlay :open="shortcutsOpen" @close="shortcutsOpen = false" />
-    <HelpCenter />
+    <HelpCenter v-if="help.tourOpen || help.guideOpen || help.saveError" />
   </div>
 </template>
 
@@ -347,7 +332,9 @@ watch(
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 12px 0 14px;
+  padding: 10px 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
 }
 .logo {
   width: 34px;
@@ -365,14 +352,15 @@ watch(
   font-weight: 600;
   letter-spacing: 0.18em;
   color: var(--ink-2);
-  margin: 6px 0 14px;
+  margin: 6px 0 10px;
   line-height: 1;
   text-indent: 0.18em;
 }
 .nav-group {
   display: flex;
+  flex: none;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--nav-gap, 5px);
 }
 .rail hr {
   width: 26px;
@@ -382,7 +370,8 @@ watch(
 }
 .nav-ic {
   width: 40px;
-  height: 40px;
+  height: var(--nav-h, 40px);
+  flex: none;
   border-radius: 10px;
   display: flex;
   align-items: center;
@@ -402,10 +391,26 @@ watch(
   background: var(--nav-active-bg);
   color: var(--amber-soft);
 }
-/* 仅 <1000px 显示（覆盖 .nav-ic 的 display:flex）；宽屏隐藏保证现状零回归 */
-.nav-chat-toggle {
-  display: none;
-  margin-bottom: 10px;
+.nav-chat-toggle { position: relative; margin-bottom: var(--nav-gap, 5px); }
+.nav-badge {
+  position: absolute; right: 0; top: 0; min-width: 16px; padding: 0 4px;
+  background: var(--btn-new-bg); color: var(--btn-new-text); font: 600 10px/16px var(--mono);
+  border-radius: var(--radius-pill);
+}
+@media (max-height: 779px) {
+  .rail { --nav-h: 38px; --nav-gap: 3px; padding: 8px 0; }
+  .brandname { display: none; }
+  .logo { margin-bottom: 6px; }
+  .rail hr { margin: 6px 0; }
+}
+@media (max-height: 699px) {
+  .rail { --nav-h: 35px; --nav-gap: 2px; }
+  .nav-ic:has(.nav-settings-label) { height: var(--nav-h); }
+  .nav-settings-label { display: none; }
+}
+@media (max-height: 629px) {
+  .rail { --nav-h: 32px; --nav-gap: 2px; }
+  .logo, .logo img { width: 28px; height: 28px; }
 }
 .spacer {
   flex: 1;
@@ -413,6 +418,7 @@ watch(
 
 /* ③ 内容区 */
 .content {
+  container: workspace / inline-size;
   flex: 1;
   min-width: 0;
   height: 100%;
@@ -465,22 +471,13 @@ watch(
   /* 不设 justify-content：保持 flex-start，避免改动绝对定位子元素的静态位置
    * （如资料库的 1×1 hidden-input）；折行续行自然左对齐。 */
 }
-.clock {
-  font-family: var(--serif);
-  font-size: 15px;
-  color: var(--ink-2);
-  letter-spacing: 0.06em;
+.workspace-foot {
+  display: flex; align-items: center; gap: 14px; min-height: 46px; flex: none;
+  border-top: 1px solid var(--line); padding: 5px 16px;
+  background: var(--head-bar-bg); color: var(--ink-3); font-size: 12px;
 }
-.chip-amber {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--amber-soft);
-  border: 1px solid var(--amber-border);
-  background: var(--amber-wash-strong);
-  border-radius: var(--radius-pill);
-  padding: 4px 11px;
-  white-space: nowrap;
-}
+.clock { font: 500 13px var(--mono); color: var(--ink-2); }
+.workspace-foot:has(.rest-notice[data-kind="welcome"]) .storage { display: none; }
 .content-body {
   flex: 1;
   min-height: 0;
@@ -503,15 +500,18 @@ watch(
   background: var(--overlay-backdrop);
   z-index: 35;
 }
-@media (max-width: 999px) {
-  .nav-chat-toggle {
-    display: flex;
-  }
+@container workspace (max-width: 989px) {
+  .project-link { display: none; }
+  .content-head:has(.head-actions:not(:empty)) .ch-note { display: none; }
 }
-/* 内容头防挤（次要优化）：窄幅下本地优先 chip 让位，时钟与铃铛保留 */
-@media (max-width: 1099.98px) {
-  .chip-amber {
-    display: none;
-  }
+@container workspace (max-width: 779px) {
+  .content-head { gap: 6px 10px; padding: 5px 14px; }
+  .ch-right, .head-actions { gap: 4px 8px; }
+  .content-head:has(.head-actions:not(:empty)) .help-launcher span { display: none; }
+  .content-head:has(.head-actions:not(:empty)) .help-launcher { padding: 6px 8px; }
+}
+@container workspace (max-width: 550px) {
+  .workspace-foot .storage, .ch-note, .clock, .help-launcher span { display: none; }
+  .workspace-foot { padding-inline: 10px; gap: 6px; }
 }
 </style>

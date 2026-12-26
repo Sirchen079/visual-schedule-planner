@@ -5,7 +5,7 @@ import { getTask, updateTask, updateSubtask, type Task, type TaskUpdateInput } f
 import { getTaskEntries, type ScheduleEntry } from '../../api/schedule'
 import { useScheduleStore } from '../../stores/schedule'
 import { useTasksStore } from '../../stores/tasks'
-import { renderMarkdown } from '../../utils/md'
+import MarkdownContent from '../LazyMarkdown'
 import { repeatRuleText } from '../../utils/recurrence'
 
 const props = defineProps<{ taskId: number | null; occurrenceDate?: string | null }>()
@@ -89,7 +89,7 @@ async function save() {
       <div class="task-meta"><span class="status">{{ statusLabel }}</span><span>{{ { high:'高',medium:'中',low:'低' }[task.priority] }}优先级</span><span v-if="task.estimated_minutes">预计 {{ task.estimated_minutes }} 分钟</span><span v-for="tag in task.tags" :key="tag">{{ tag }}</span></div>
       <dl class="dates"><template v-if="task.start_date"><dt>开始</dt><dd>{{ task.start_date.slice(0,10) }}</dd></template><template v-if="task.due_date"><dt>截止</dt><dd>{{ task.due_date.slice(0,10) }} {{ task.due_time }}</dd></template></dl>
       <dl v-if="recurrence || task.remind_offsets?.length" class="dates"><template v-if="recurrence"><dt>重复</dt><dd>{{ recurrence }}</dd></template><template v-if="task.remind_offsets?.length"><dt>提醒</dt><dd>{{ task.remind_offsets.map(n => n === 0 ? '截止时' : `提前 ${n} 分钟`).join('、') }}</dd></template></dl>
-      <section v-if="task.notes" class="task-section"><h3>详细说明</h3><div class="full-notes" v-html="renderMarkdown(task.notes)" /></section>
+      <section v-if="task.notes" class="task-section"><h3>详细说明</h3><MarkdownContent class="full-notes" :content="task.notes" /></section>
       <section v-if="task.subtasks?.length" class="task-section"><h3>子任务 <span>{{ completed }} / {{ task.subtasks.length }}</span></h3><ul class="subtasks"><li v-for="sub in task.subtasks" :key="sub.id"><label><input type="checkbox" :checked="sub.done" :disabled="saving" @change="toggleSubtask(sub.id, sub.done)" /><span :class="{ done:sub.done }">{{ sub.title }}</span><small v-if="sub.estimated_minutes">{{ sub.estimated_minutes }} 分钟</small></label></li></ul></section>
       <details class="task-section" :open="entries.some(e => e.date === occurrenceDate)"><summary>全部排期 <span>{{ entries.length }} 次</span></summary><p v-if="entriesError" role="alert">{{ entriesError }} <button @click="load">重新加载</button></p><p v-else-if="!entries.length" class="muted">尚未设置排期。</p><ol v-else class="plans"><li v-for="entry in entries" :key="entry.id" :data-selected="entry.date === occurrenceDate"><div><time>{{ entry.date }}</time><span>{{ entry.start_time || (entry.end_time ? '开始未定' : '全天') }}{{ entry.end_time ? `–${entry.end_time}` : entry.start_time ? ' · 结束未定' : '' }}</span></div><p v-if="entry.note">{{ entry.note }}</p></li></ol></details>
       <p v-if="actionError" role="alert" class="feedback">{{ actionError }}</p><p v-if="notice" role="status" class="feedback">{{ notice }}</p>

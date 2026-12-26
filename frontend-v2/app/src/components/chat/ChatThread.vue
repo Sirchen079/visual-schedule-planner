@@ -16,8 +16,10 @@ import UserQuestionCard from './UserQuestionCard.vue'
 import PlanCardView from './PlanCardView.vue'
 import ToolCard from './ToolCard.vue'
 import { buildTimeline, type ThreadItem } from './timeline'
-import MarkdownContent from './MarkdownContent.vue'
+import MarkdownContent from '../LazyMarkdown'
 
+defineProps<{ needsModel?: boolean }>()
+const emit = defineEmits<{ configure: [] }>()
 const run = useRunStore()
 const conv = useConversationStore()
 
@@ -42,7 +44,12 @@ function savedTools(events: Array<Record<string, unknown>> = [], status?: string
       argsPreview: String(e.args_preview ?? ''), status: 'running', resultPreview: null, durationMs: null, seq: tools.length })
     if (e.type === 'tool_call_result') {
       const tool = tools.find(t => t.callId === e.call_id)
-      if (tool) { tool.status = e.ok ? 'ok' : 'error'; tool.resultPreview = String(e.result_preview ?? ''); tool.durationMs = Number(e.duration_ms ?? 0) }
+      if (tool) {
+        const denied = e.denied || e.result_preview === '用户拒绝了该操作；不得重试同一调用。'
+        tool.status = denied ? 'denied' : e.ok ? 'ok' : 'error'
+        tool.resultPreview = String(e.result_preview ?? '')
+        tool.durationMs = Number(e.duration_ms ?? 0)
+      }
     }
   }
   for (const tool of tools) if (tool.status === 'running' && status !== 'running') tool.status = status === 'awaiting_approval' || status === 'awaiting_input' ? 'pending' : 'interrupted'
@@ -76,9 +83,16 @@ function itemKey(item: ThreadItem, idx: number): string {
     <!-- 空状态：新对话引导 -->
     <div v-if="!items.length && (!showLive || (!run.approvalLedger.length && !run.questionRequests.length && !run.planCard))" class="empty">
       <div class="empty-mark">知时</div>
-      <p class="empty-line">把想做的事告诉知时。</p>
-      <p class="empty-line">安排时间、整理资料，或一起规划下一步。</p>
-      <p class="empty-hint">需要确认的变更，会先与你核对。</p>
+      <template v-if="needsModel">
+        <p class="empty-line">启用模型后，就能在这里对话。</p>
+        <p class="empty-hint">现在可以直接在“今日”添加任务和日程。</p>
+        <button class="configure" @click="emit('configure')">配置 AI 模型</button>
+      </template>
+      <template v-else>
+        <p class="empty-line">把想做的事告诉知时。</p>
+        <p class="empty-line">安排时间、整理资料，或一起规划下一步。</p>
+        <p class="empty-hint">需要确认的变更，会先与你核对。</p>
+      </template>
     </div>
 
     <!-- 历史消息统一挂在一条日期分隔线之下 -->
@@ -125,6 +139,11 @@ function itemKey(item: ThreadItem, idx: number): string {
 </template>
 
 <style scoped>
+.configure {
+  margin-top: 18px; padding: 8px 16px; border-radius: var(--radius-s);
+  color: var(--btn-new-text); background: var(--btn-new-bg); font-size: 13px; font-weight: 600;
+}
+.configure:hover { background: var(--btn-new-bg-hover); }
 .saved-status { color:var(--amber); font-size:12px; margin-top:6px; }
 .thread-items {
   display: flex;

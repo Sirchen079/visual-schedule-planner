@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import date, datetime
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -11,6 +11,20 @@ from sqlalchemy.orm import Session
 from zhishi.domain import settingsvc
 
 IRREVOCABLE_TOOLS = {"empty_trash", "bulk_delete_tasks", "bulk_delete_files", "import_web_resources"}
+DAY_WRITES = {"assign_task_to_day", "write_journal"}
+
+
+def grant_available(tool: str) -> bool:
+    # 按日写入的同一组参数既可能是新建，也可能替换之后才写下的内容。
+    return tool not in IRREVOCABLE_TOOLS and tool not in DAY_WRITES
+
+
+def day_entry(db: Session, tool: str, args: dict):
+    from zhishi.domain.journal.service import get_entry
+    from zhishi.domain.schedule.service import entry_for_day
+    if tool == "write_journal":
+        return get_entry(db, date.fromisoformat(args["day"]) if args.get("day") else date.today())
+    return entry_for_day(db, int(args["task_id"]), date.fromisoformat(args["day"]))
 
 
 def _autonomy(db: Session) -> str:
@@ -114,6 +128,13 @@ def classify(db: Session, tool_name: str, args: dict, *,
             if row and (row.status == 'applied' or plan and plan.state == 'applied'):
                 return 'allow'
     autonomy = _autonomy(db)
+    if tool_name in DAY_WRITES:
+        existing = day_entry(db, tool_name, args)
+        if autonomy == "careful":
+            return "confirm"
+        if autonomy == "autonomous":
+            return "allow"
+        return "confirm" if existing is not None else "allow"
     if spec.safety == "readonly" or (spec.safety == "safe" and autonomy != "careful"):
         return "allow"
     if autonomy == "autonomous" and tool_name not in IRREVOCABLE_TOOLS:

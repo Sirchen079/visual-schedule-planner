@@ -24,6 +24,8 @@ const NAMES: Record<string, string> = {
   update_subtask: '更新子任务',
   delete_subtask: '删除子任务',
   assign_task_to_day: '安排任务日期',
+  update_schedule_entry: '调整任务排期',
+  delete_schedule_entry: '移除任务排期',
   reschedule_overdue: '重排逾期任务',
   // 日程
   create_event: '创建日程',

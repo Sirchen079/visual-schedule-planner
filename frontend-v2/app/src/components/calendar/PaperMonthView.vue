@@ -4,7 +4,7 @@ import { occurrenceKey, occurrenceTitle } from '../../utils/eventPlacement'
  * 月日历：展示每日事件摘要，支持选择日期和打开事件详情。
  */
 import type { EventOccurrence } from '../../api/schedule'
-import { computed, onMounted, ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useIntervalFn } from '@vueuse/core'
 import { useRunStore } from '../../stores/run'
 import { projectGhosts, useScheduleStore } from '../../stores/schedule'
@@ -74,9 +74,6 @@ function moreCount(iso: string): number {
   return Math.max((schedule.monthByDate[iso]?.length ?? 0) - 2, 0)
 }
 
-onMounted(() => {
-  if (!schedule.monthAnchor) void schedule.loadMonth()
-})
 </script>
 
 <template>

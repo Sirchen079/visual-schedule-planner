@@ -9,6 +9,8 @@
 import { computed, ref } from 'vue'
 import type { PendingApproval } from '../../stores/run'
 import { useRunStore } from '../../stores/run'
+import { moodLabel } from '../../stores/journal'
+import { toolDisplayName } from '../../utils/toolDisplay'
 import AppIcon from '../AppIcon.vue'
 
 const props = defineProps<{ approval: PendingApproval }>()
@@ -17,6 +19,32 @@ const run = useRunStore()
 const busy = ref(false)
 
 const resolved = computed(() => props.approval.outcome)
+const dayChange = computed(() => {
+  const { tool, before, args } = props.approval
+  if (tool === 'write_journal') {
+    const format = (entry: Record<string, unknown>) => {
+      const mood = moodLabel(String(entry.mood ?? ''))
+      return { detail: mood ? '心情 · ' + mood : '', text: String(entry.content || '（空白）') }
+    }
+    return {
+      previous: before && format(before),
+      proposed: format({ content: args.content, mood: args.mood ?? before?.mood }),
+    }
+  }
+  if (tool === 'assign_task_to_day') {
+    const format = (entry: Record<string, unknown>) => ({
+      detail: entry.start_time || entry.end_time
+        ? `${entry.start_time || '未定'} – ${entry.end_time || '未定'}` : '时间未定',
+      text: String(entry.note || '无备注'),
+    })
+    return {
+      previous: before && format(before),
+      proposed: format({ start_time: args.start_time ?? before?.start_time,
+        end_time: args.end_time ?? before?.end_time, note: args.note || before?.note }),
+    }
+  }
+  return null
+})
 const resolvedText = computed(() => {
   switch (props.approval.outcome) {
     case 'approved':
@@ -65,14 +93,24 @@ const reject = () => act(() => run.reject(props.approval.actionId))
   <div class="approve" :data-action-id="approval.actionId" :data-resolved="resolved ? resolved : undefined" :data-busy="busy">
     <div class="ahead">
       <AppIcon name="shield" class="i-shield" :size="16" />
-      <span class="a1">需要你的批准</span>
+      <span class="a1">{{ toolDisplayName(approval.tool) }}</span>
       <span v-if="!resolved" class="apend"><span class="pulse" />待处理</span>
       <span v-else class="apend resolved">{{ resolvedText }}</span>
     </div>
-    <div class="atool">{{ approval.tool }}</div>
     <div class="preview">
       <div v-if="headline" class="p1">{{ headline }}</div>
-      <table class="args">
+      <p v-if="approval.stale && !resolved" class="stale" role="alert">记录已变更。请拒绝这次操作，再按最新内容调整。</p>
+      <div v-else-if="dayChange && !resolved" class="compare">
+        <div v-if="dayChange.previous" class="version previous">
+          <div>当前内容 <span>{{ dayChange.previous.detail }}</span></div>
+          <p tabindex="0">{{ dayChange.previous.text }}</p>
+        </div>
+        <div class="version">
+          <div>{{ dayChange.previous ? '修改后' : '将写入' }} <span>{{ dayChange.proposed.detail }}</span></div>
+          <p tabindex="0">{{ dayChange.proposed.text }}</p>
+        </div>
+      </div>
+      <table v-else-if="!dayChange" class="args">
         <tbody>
           <tr v-for="row in argRows" :key="row.key">
             <th>{{ row.key }}</th>
@@ -82,8 +120,8 @@ const reject = () => act(() => run.reject(props.approval.actionId))
       </table>
     </div>
     <div v-if="!resolved" class="btns">
-      <button class="btn-ok" :disabled="busy || run.hasLiveStream()" @click="approve">批准</button>
-      <button class="btn-no" :disabled="busy || run.hasLiveStream()" @click="reject">拒绝</button>
+      <button v-if="!approval.stale" class="btn-ok" :disabled="busy || run.hasLiveStream()" @click="approve">{{ dayChange?.previous ? '批准修改' : '批准' }}</button>
+      <button class="btn-no" :disabled="busy || run.hasLiveStream()" @click="reject">{{ approval.stale ? '拒绝旧操作' : '拒绝' }}</button>
       <button v-if="approval.grantAvailable" class="btn-always" :disabled="busy || run.hasLiveStream()" @click="approveAlways">
         始终允许
       </button>
@@ -162,12 +200,18 @@ const reject = () => act(() => run.reject(props.approval.actionId))
   background: var(--terra);
   animation: pulse 1.8s infinite;
 }
-.atool {
-  font-family: var(--mono);
-  font-size: 12px;
-  color: var(--ink-3);
-  margin-top: -4px;
+.a1, .p1 { overflow-wrap: anywhere; }
+.apend { flex: none; }
+.compare { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr)); gap: 10px; }
+.version { min-width: 0; color: var(--ink); }
+.version > div { font-size: 12px; font-weight: 600; color: var(--approve-title); overflow-wrap: anywhere; }
+.version span { margin-left: 4px; font-weight: 400; }
+.version p, .stale {
+  white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px;
+  line-height: 1.6; max-height: 144px; overflow: auto; margin: 4px 0 0;
 }
+.previous, .previous > div { color: var(--ink-2); }
+.stale { color: var(--approve-title); }
 .preview {
   background: var(--bg-preview);
   border: 1px solid var(--approve-border-soft);
@@ -182,6 +226,7 @@ const reject = () => act(() => run.reject(props.approval.actionId))
   font-weight: 600;
   color: var(--approve-p1);
   line-height: 1.4;
+  white-space: pre-line;
 }
 .args {
   border-collapse: collapse;
@@ -208,6 +253,7 @@ const reject = () => act(() => run.reject(props.approval.actionId))
 }
 .btns {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 9px;
   margin-top: 2px;

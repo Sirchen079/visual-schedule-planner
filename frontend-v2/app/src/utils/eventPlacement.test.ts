@@ -25,6 +25,28 @@ describe('general calendar occurrences', () => {
     expect(lanes[occurrenceKey(third)].width).toContain('100%')
     expect(lanes[occurrenceKey(nextDay)].width).toContain('100%')
   })
+  it('separates short adjacent blocks only when their visible heights overlap', () => {
+    const a = make('09:00', '09:30')
+    const b = { ...make('09:30', '10:00'), event_id: 2 }
+    const short = occurrenceLanes([b, a], 390)
+    expect(short[occurrenceKey(a)].width).toContain('50%')
+    expect(short[occurrenceKey(b)].left).toContain('50%')
+    expect(parseFloat(short[occurrenceKey(a)].height) * 3.9).toBeCloseTo(24)
+    const tall = occurrenceLanes([a, b], 780)
+    expect(tall[occurrenceKey(a)].width).toContain('100%')
+    expect(tall[occurrenceKey(b)].width).toContain('100%')
+    expect(a.end_time).toBe(b.start_time)
+  })
+  it('keeps late blocks on the axis and orders them by actual start', () => {
+    const later = make('20:55', '21:00')
+    const earlier = { ...make('20:45', '20:55'), event_id: 2 }
+    const lanes = occurrenceLanes([later, earlier], 390)
+    const last = lanes[occurrenceKey(later)]
+    expect(parseFloat(last.top) + parseFloat(last.height)).toBeCloseTo(100)
+    expect(last.left).toContain('50%')
+    expect(lanes[occurrenceKey(earlier)].left).toContain('0%')
+    expect(earlier.start_time).toBe('20:45')
+  })
   it('keeps all-day items out of positioned blocks without inventing times', () => {
     expect(fitsCalendarAxis(make(null, null))).toBe(false)
     expect(occurrenceTime(make(null, null))).toBe('全天')

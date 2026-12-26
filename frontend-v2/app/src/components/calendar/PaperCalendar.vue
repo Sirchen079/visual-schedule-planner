@@ -6,17 +6,17 @@ import { occurrenceKey, occurrenceTitle, subtaskSummary, occurrenceLanes } from 
  * 全天及轴外事件单独排列，定时事件按时间轴定位。
  */
 import { fitsCalendarAxis, occurrenceRange } from '../../utils/eventPlacement'
-import { computed, onMounted, ref } from 'vue'
-import { useIntervalFn, useResizeObserver } from '@vueuse/core'
+import { computed, ref } from 'vue'
+import { useElementSize, useIntervalFn } from '@vueuse/core'
 import { useRunStore } from '../../stores/run'
 import { projectGhosts, useScheduleStore, type GhostProject } from '../../stores/schedule'
 import type { EventOccurrence } from '../../api/schedule'
-import { blockPercent, cnNumber, hourLines, isoWeekNumber, mondayOf, parseIsoDate, toIsoDate } from '../../utils/date'
+import { blockPercent, cnNumber, hourLines, isoWeekNumber, parseIsoDate, toIsoDate } from '../../utils/date'
 
-const emit = defineEmits<{ (e: 'open', occ: EventOccurrence): void }>()
+const emit = defineEmits<{ open: [occ: EventOccurrence]; pick: [date: string] }>()
 
 const schedule = useScheduleStore()
-const lanes = computed(() => occurrenceLanes(schedule.occurrences))
+
 const run = useRunStore()
 
 const WEEKDAYS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
@@ -68,12 +68,9 @@ function ghostStyle(start: string, end: string | null): Record<string, string> |
   return bp ? { top: `${bp.top}%`, height: `${bp.height}%` } : null
 }
 
-/** 时间轴像素高（.week 高 − 表头行），ResizeObserver 实测；0 = 未测量（按 full 渲染） */
-const weekEl = ref<HTMLElement | null>(null)
-const axisH = ref(0)
-useResizeObserver(weekEl, (entries) => {
-  axisH.value = Math.max(0, entries[0].contentRect.height - 36)
-})
+const gutter = ref<HTMLElement | null>(null)
+const { height: axisH } = useElementSize(gutter)
+const lanes = computed(() => occurrenceLanes(schedule.occurrences, axisH.value - 1, 22))
 
 /**
  * 短块降级档位（按渲染像素高，而非时长百分比——轴高随窗口高变化）：
@@ -96,11 +93,6 @@ function ghostFit(start: string, end: string | null): BlockFit {
   return fitOf(start, end, 70, 22)
 }
 
-/** 课程块：完整排版需 教室+标题+时刻 ≈54px；一行标题 ≈20px */
-function courseFit(start: string, end: string | null): BlockFit {
-  return fitOf(start, end, 54, 20)
-}
-
 /** 幽灵块 tooltip：标题/时刻/重复规则/图章全量信息，窄列省略或短块降级时的兜底 */
 function ghostTitle(g: GhostProject): string {
   const parts = [`${g.title}（${g.start}–${g.end} · 新增）`]
@@ -116,20 +108,12 @@ function itemsOf(date: string): EventOccurrence[] {
 /** 课程块 tooltip：标题 + 查看详情提示 + repeat_note 周次规则（expand 透出时） */
 function blockTitle(o: EventOccurrence): string {
   const note = o.repeat_note?.trim()
-  return `${occurrenceTitle(o)} · ${subtaskSummary(o)} · 查看详情${note ? ` · ${note}` : ''}`
-}
-
-function blockStyle(start: string, end: string | null): Record<string, string> | null {
-  const bp = blockPercent(start, end)
-  return bp ? { top: `${bp.top}%`, height: `${bp.height}%` } : null
+  return [occurrenceTitle(o), occurrenceRange(o), o.location, subtaskSummary(o), note, '查看详情'].filter(Boolean).join(' · ')
 }
 
 /** 教室显示：空值/「待定」原样展示（基准稿：周三课「教室待定」） */
 const hourTicks = hourLines()
 
-onMounted(() => {
-  if (!schedule.weekAnchor) void schedule.loadWeek(mondayOf(todayIso.value))
-})
 </script>
 
 <template>
@@ -165,17 +149,18 @@ onMounted(() => {
     </div>
     <div class="mast-rule" />
 
-    <AgendaExtras :items="otherItems" @open="emit('open', $event)" />
+    <AgendaExtras :items="otherItems" :expanded="otherItems.length <= 3" @open="emit('open', $event)" />
     <!-- 周视图：细线分栏（列有 min-width 下限，极窄窗口下纸内横向滚动而非挤碎） -->
-    <div ref="weekEl" class="week">
+    <div class="week">
       <div class="corner" />
-      <div v-for="(d, i) in dates" :key="'h-' + d" class="dayhead">
+      <button v-for="(d, i) in dates" :key="'h-' + d" class="dayhead"
+        :aria-label="`查看 ${d} ${WEEKDAYS[i]} 的日程`" title="查看当天日程" @click="emit('pick', d)">
         <span class="dn">{{ Number(d.slice(8)) }}</span>
         <span class="wd">{{ WEEKDAYS[i] }}</span>
         <span v-if="d === todayIso" class="tag">今天</span>
-      </div>
+      </button>
 
-      <div class="gutter">
+      <div ref="gutter" class="gutter">
         <span v-for="t in hourTicks" :key="t.hm" :style="{ top: `${t.pct}%` }">{{ t.hm }}</span>
       </div>
 
@@ -191,11 +176,10 @@ onMounted(() => {
           v-for="o in itemsOf(d).filter(fitsCalendarAxis)"
           :key="occurrenceKey(o)"
           class="course"
-          :style="[blockStyle(o.start_time, o.end_time), lanes[occurrenceKey(o)]]"
-          :data-fit="courseFit(o.start_time, o.end_time)"
+          :style="lanes[occurrenceKey(o)]"
           :data-open-end="o.end_time ? null : ''"
           role="button" tabindex="0"
-          :title="blockTitle(o)"
+          :title="blockTitle(o)" :aria-label="blockTitle(o)"
           @click="emit('open', o)" @keydown.enter.prevent="emit('open', o)" @keydown.space.prevent="emit('open', o)"
         >
           <div v-if="o.location" class="room">{{ o.location }}</div>
@@ -239,7 +223,7 @@ onMounted(() => {
 .paper {
   position: relative;
   width: 100%;
-  height: 100%;
+  min-height: 100%;
   background: var(--paper-bg);
   color: var(--paper-ink);
   border-radius: 3px;
@@ -356,7 +340,7 @@ onMounted(() => {
    正常宽度下 minmax(…,1fr) 与原 1fr 行为一致（设计稿基准不变）。 */
 .week {
   flex: 1;
-  min-height: 0;
+  min-height: 308px;
   display: grid;
   grid-template-columns: 42px repeat(7, minmax(76px, 1fr));
   grid-template-rows: 36px 1fr;
@@ -379,7 +363,11 @@ onMounted(() => {
   background: var(--paper-bg);
   min-height: 0;
 }
+.dayhead:hover, .dayhead:focus-visible { background: var(--paper-tint); color: var(--paper-accent-text); }
+.dayhead:focus-visible { outline: 1px solid var(--paper-accent); outline-offset: -2px; }
 .dayhead {
+  color: var(--paper-ink);
+  cursor: pointer;
   height: 36px;
   min-width: 0;
   display: flex;
@@ -451,13 +439,14 @@ onMounted(() => {
 }
 
 .course {
+  container-type: size;
   position: absolute;
   left: 3px;
   right: 4px;
   background: var(--paper-hi);
   border: 1px solid var(--paper-line);
   border-radius: 3px;
-  padding: 4px 7px;
+  padding: 2px 3px;
   box-shadow: 0 1px 0 var(--paper-block-shadow);
   overflow: hidden;
   cursor: pointer;
@@ -573,30 +562,15 @@ onMounted(() => {
 .ghost[data-fit='chip'] .stamp {
   display: none;
 }
-.course[data-fit='compact'] {
-  padding: 2px 6px;
-  display: flex;
-  align-items: center;
-}
-.course[data-fit='compact'] h3 {
-  flex: 1;
-  min-width: 0;
+.course h3, .course .room, .course .meta {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.course[data-fit='compact'] .room,
-.course[data-fit='compact'] .meta {
-  display: none;
-}
-.course[data-fit='chip'] {
-  padding: 1px 4px;
-}
-.course[data-fit='chip'] .room,
-.course[data-fit='chip'] h3,
-.course[data-fit='chip'] .meta {
-  display: none;
-}
+@container (height < 47px) { .course .room { display: none; } }
+@container (height < 32px) { .course .meta { display: none; } }
+@container (width < 40px) { .course h3 { text-overflow: clip; font-size: 11px; } }
+@container (width < 22px) { .course h3 { max-width: 1em; } }
 /* ---- 窄列降级（container query，按纸面容器宽而非窗口宽生效） ----
    每列宽 ≈ (容器宽 − 42px 时间轴) / 7：容器 ≤ 950px 即每列 ≲130px，
    幽灵块/课程块文字由「换行 + 生硬裁切」改为单行省略，全量信息走 title tooltip。 */
@@ -616,13 +590,6 @@ onMounted(() => {
   }
   .ghost .stamp {
     padding: 1px 4px;
-  }
-  .course h3,
-  .course .meta,
-  .course .room {
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
   }
 }
 /* 更窄（容器 ≤ 880px，每列 ≲120px）：头部「日期 + 星期」堆叠为两行（日期字号降级），

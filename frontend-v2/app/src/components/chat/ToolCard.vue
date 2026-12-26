@@ -23,20 +23,21 @@ const parsedName = computed(() => splitToolName(props.call.tool))
 
 const durationText = computed(() => {
   const ms = props.call.durationMs
-  if (ms === null) return ''
+  if (!ms) return ''
   return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`
 })
 
 const stateText = computed(() => {
   switch (props.call.status) {
+    case 'denied': return '已拒绝，未执行'
     case 'pending': return '等待审批'
     case 'interrupted': return '已中断 · 结果未确认'
     case 'running':
       return '执行中'
     case 'ok':
-      return `已完成 · ${durationText.value}`
+      return durationText.value ? `已完成 · ${durationText.value}` : '已完成'
     case 'error':
-      return `失败 · ${durationText.value}`
+      return durationText.value ? `失败 · ${durationText.value}` : '失败'
   }
 })
 </script>
@@ -55,7 +56,7 @@ const stateText = computed(() => {
     </summary>
     <div class="tinner">
       <div class="code args">{{ call.argsPreview || '（参数待流式填入）' }}</div>
-      <div v-if="call.status !== 'running' && call.resultPreview" class="result">
+      <div v-if="call.status !== 'running' && call.status !== 'denied' && call.resultPreview" class="result">
         <span class="rdot" :data-error="call.status === 'error'" />
         <span class="rtext">{{ call.resultPreview }}</span>
       </div>

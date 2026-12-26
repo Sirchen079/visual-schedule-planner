@@ -12,20 +12,20 @@
  */
 import { useRoute, useRouter } from 'vue-router'
 import { parseCalendarTarget } from '../api/calendarTarget'
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import AppIcon from '../components/AppIcon.vue'
 import PaperCalendar from '../components/calendar/PaperCalendar.vue'
 import PaperDayView from '../components/calendar/PaperDayView.vue'
 import PaperMonthView from '../components/calendar/PaperMonthView.vue'
+import EventCreatedNotice from '../components/calendar/EventCreatedNotice.vue'
 import EventDetailCard from '../components/calendar/EventDetailCard.vue'
 import TaskDetailCard from '../components/calendar/TaskDetailCard.vue'
 import { SHORTCUTS } from '../keymap'
 import { useViewHotkeys } from '../composables/useHotkeys'
-import { useScheduleStore } from '../stores/schedule'
-import type { EventOccurrence, EventDetail } from '../api/schedule'
-import { firstOfMonth, toIsoDate } from '../utils/date'
+import { useScheduleStore, type CalendarMode as CalMode } from '../stores/schedule'
+import type { EventOccurrence, EventDetail, EventSlot } from '../api/schedule'
+import { firstOfMonth, mondayOf, toIsoDate } from '../utils/date'
 
-type CalMode = 'day' | 'week' | 'month'
 
 const MODES: Array<{ key: CalMode; label: string }> = [
   { key: 'day', label: '日' },
@@ -56,59 +56,68 @@ async function exportCalendar(): Promise<void> {
   } finally { exporting.value = false }
 }
 
-const todayIso = computed(() => toIsoDate(new Date()))
+const todayIso = computed(() => schedule.todayDate || toIsoDate(new Date()))
+const newSlot = ref<EventSlot | null>(null)
+const createdEvent = ref<EventDetail | null>(null)
+const selectedDate = ref('')
+const view = computed(() => schedule.agenda[mode.value])
 
-/** 头部不放日期区间文本：三种视图的纸面刊头均已完整展示区间（周历「M 月 D 日 — M 月 D 日 ·
- * 第 N 周」/日视图 dateline 含年份/月历「YYYY 年 M 月」），头部重复一份会把内容头挤到折行
- * （修前 1440/800 走查实锤）。头部只保留操作：视图切换 + 换页 + 回今。 */
+function contains(day: string) {
+  if (!day) return false
+  if (mode.value === 'week') return schedule.weekDates.includes(day)
+  if (mode.value === 'month') return firstOfMonth(day) === schedule.monthAnchor
+  return day === schedule.dayDate
+}
+const focusDate = computed(() => {
+  if (contains(selectedDate.value)) return selectedDate.value
+  if (contains(todayIso.value)) return todayIso.value
+  return view.value.anchor || todayIso.value
+})
+function addEvent() {
+  createdEvent.value = null
+  newSlot.value = { date: focusDate.value }
+}
+function eventCreated(event: EventDetail) {
+  newSlot.value = null
+  if (!contains(event.date)) pickDay(event.date)
+  selectedDate.value = event.date
+  createdEvent.value = event
+}
 
 const centerLabel = computed(() => (mode.value === 'day' ? '今天' : mode.value === 'month' ? '本月' : '本周'))
 
-const atCurrent = computed(() => {
-  if (mode.value === 'day') return schedule.dayDate === todayIso.value
-  if (mode.value === 'month') return schedule.monthAnchor === firstOfMonth(todayIso.value)
-  const ds = schedule.weekDates
-  return ds.length === 7 && ds.includes(todayIso.value)
-})
+const atCurrent = computed(() => contains(todayIso.value))
 
-function prev(): void {
-  if (mode.value === 'day') void schedule.shiftDay(-1)
-  else if (mode.value === 'month') void schedule.shiftMonth(-1)
-  else void schedule.shiftWeek(-1)
+function shift(dir: -1 | 0 | 1) {
+  createdEvent.value = null
+  selectedDate.value = ''
+  if (mode.value === 'day') void schedule.shiftDay(dir)
+  else if (mode.value === 'month') void schedule.shiftMonth(dir)
+  else void schedule.shiftWeek(dir)
 }
 
-function next(): void {
-  if (mode.value === 'day') void schedule.shiftDay(1)
-  else if (mode.value === 'month') void schedule.shiftMonth(1)
-  else void schedule.shiftWeek(1)
+/** 日、周、月围绕同一天切换。没有选中日期时优先今天，其次取所见范围的第一天。 */
+function switchMode(next: CalMode) {
+  if (mode.value === next) return
+  const date = focusDate.value
+  selectedDate.value = date
+  createdEvent.value = null
+  mode.value = next
+  if (!contains(date) || view.value.error) {
+    const anchor = next === 'week' ? mondayOf(date) : next === 'month' ? firstOfMonth(date) : date
+    void schedule.loadAgenda(next, anchor)
+  }
 }
 
-function backToCurrent(): void {
-  if (mode.value === 'day') void schedule.shiftDay(0)
-  else if (mode.value === 'month') void schedule.shiftMonth(0)
-  else void schedule.shiftWeek(0)
-}
-
-/** 切视图：首次进入日/月视图时按需拉取（不重复拉已加载数据） */
-function switchMode(m: CalMode): void {
-  mode.value = m
-  detailId.value = null
-  if (m === 'day' && !schedule.dayDate) void schedule.loadSingleDay()
-  if (m === 'month' && !schedule.monthAnchor) void schedule.loadMonth()
-}
-
-/** 月历点某天 → 跳日视图 */
-function pickDay(iso: string): void {
-  void schedule.loadSingleDay(iso)
+function pickDay(iso: string) {
+  createdEvent.value = null
+  selectedDate.value = iso
   mode.value = 'day'
+  void schedule.loadSingleDay(iso)
 }
 
-const error = computed(() => schedule.error)
-
-function retry(): void {
-  if (mode.value === 'day') void schedule.loadSingleDay()
-  else if (mode.value === 'month') void schedule.loadMonth()
-  else void schedule.loadWeek(schedule.weekAnchor || undefined)
+function retry() {
+  void schedule.loadAgenda(mode.value, view.value.anchor)
 }
 
 /** 详情便签：当前查看的事件 id（null = 关闭）与其 expand occurrence 携带的 repeat_note */
@@ -119,6 +128,8 @@ const route = useRoute(), router = useRouter()
 const detailRepeatNote = ref<string | null>(null)
 
 function openDetail(occ: EventOccurrence): void {
+  createdEvent.value = null
+  selectedDate.value = occ.date
   if (occ.task_id != null) {
     detailId.value = null
     taskDetailId.value = occ.task_id
@@ -132,23 +143,25 @@ function openDetail(occ: EventOccurrence): void {
 }
 
 function eventSaved(event: EventDetail): void {
-  if (!event.recur_rrule) detailOccurrenceDate.value = event.date
+  if (!event.recur_rrule) {
+    detailOccurrenceDate.value = selectedDate.value = event.date
+    if (!contains(event.date)) pickDay(event.date)
+  }
 }
 
 function closeDetail(): void {
+  newSlot.value = null
   detailId.value = null
   if (route.query.event) void router.replace({ path: '/calendar' })
 }
 watch(() => route.fullPath, value => {
   const target = parseCalendarTarget(value)
   if (!target) return
-  mode.value = 'day'; void schedule.loadSingleDay(target.date)
+  pickDay(target.date)
   detailId.value = target.eventId; detailOccurrenceDate.value = target.date; detailRepeatNote.value = null
 }, { immediate: true })
 
-onMounted(() => {
-  void schedule.loadWeek(schedule.weekAnchor || undefined)
-})
+if (mode.value === 'week' && !schedule.loadingWeek) void schedule.loadWeek(schedule.weekAnchor || undefined)
 
 /* ---- 日历视图专属键（仅 /calendar 生效）----
  * ←/→/t 走 useViewHotkeys：本视图挂载时注册、卸载即注销（router 离开后绝不再触发），
@@ -156,9 +169,9 @@ onMounted(() => {
 useViewHotkeys(
   SHORTCUTS.filter((s) => s.group === 'calendar').flatMap((s) => s.combos ?? []),
   (combo) => {
-    if (combo === 'arrowleft') prev()
-    else if (combo === 'arrowright') next()
-    else if (combo === 't') backToCurrent()
+    if (combo === 'arrowleft') shift(-1)
+    else if (combo === 'arrowright') shift(1)
+    else if (combo === 't') shift(0)
   },
 )
 </script>
@@ -181,31 +194,32 @@ useViewHotkeys(
           {{ m.label }}
         </button>
       </div>
-      <button class="nav-arrow" :title="mode === 'month' ? '上一月' : mode === 'day' ? '前一天' : '上一周'" :aria-label="mode === 'month' ? '上一月' : mode === 'day' ? '前一天' : '上一周'" @click="prev">
+      <button class="nav-arrow" :title="mode === 'month' ? '上一月' : mode === 'day' ? '前一天' : '上一周'" :aria-label="mode === 'month' ? '上一月' : mode === 'day' ? '前一天' : '上一周'" @click="shift(-1)">
         <AppIcon name="chevron-down" :size="13" class="flip" />
       </button>
-      <button class="nav-today" :title="`回到${centerLabel}`" :disabled="atCurrent" @click="backToCurrent">
+      <button class="nav-today" :title="`回到${centerLabel}`" :disabled="atCurrent" @click="shift(0)">
         {{ centerLabel }}
       </button>
-      <button class="nav-arrow" :title="mode === 'month' ? '下一月' : mode === 'day' ? '后一天' : '下一周'" :aria-label="mode === 'month' ? '下一月' : mode === 'day' ? '后一天' : '下一周'" @click="next">
+      <button class="nav-arrow" :title="mode === 'month' ? '下一月' : mode === 'day' ? '后一天' : '下一周'" :aria-label="mode === 'month' ? '下一月' : mode === 'day' ? '后一天' : '下一周'" @click="shift(1)">
         <AppIcon name="chevron-down" :size="13" />
       </button>
       <button id="calendar-export" class="nav-today" :disabled="exporting" title="导出全部已保存日程为 .ics 文件，可导入手机日历" @click="exportCalendar">{{ exporting ? '导出中…' : '导出日历' }}</button>
+      <button class="new-event-btn" @click="addEvent"><AppIcon name="plus" :size="14" />新建日程</button>
     </Teleport>
 
-    <div v-if="error" class="cal-error">
-      <span>{{ error }}</span>
+    <div v-if="view.error" class="cal-error" role="alert">
+      <span>{{ view.error }}</span>
       <button class="retry" @click="retry">重试</button>
     </div>
 
     <div v-if="exportError || exportNotice" class="export-status" :role="exportError ? 'alert' : 'status'">
       <span>{{ exportError || exportNotice }}</span>
       <button v-if="exportError" class="retry" :disabled="exporting" @click="exportCalendar">重试</button>
-      <button class="retry" aria-label="关闭导出提示" @click="exportError = ''; exportNotice = ''">关闭</button>
+      <button class="retry" aria-label="关闭提示" @click="exportError = ''; exportNotice = ''">关闭</button>
     </div>
-    <!-- 暗桌：台灯暖光下的纸面 -->
-    <div class="desk" :data-loading="schedule.loading">
-      <PaperCalendar v-if="mode === 'week'" @open="openDetail" />
+    <EventCreatedNotice v-if="createdEvent" :event="createdEvent" @close="createdEvent = null" />
+    <div class="desk" :aria-busy="view.loading" :data-loading="view.loading">
+      <PaperCalendar v-if="mode === 'week'" @pick="pickDay" @open="openDetail" />
       <PaperDayView v-else-if="mode === 'day'" @open="openDetail" />
       <PaperMonthView v-else @pick="pickDay" @open="openDetail" />
     </div>
@@ -213,6 +227,7 @@ useViewHotkeys(
     <TaskDetailCard :task-id="taskDetailId" :occurrence-date="detailOccurrenceDate" @close="taskDetailId = null" />
     <!-- 事件详情便签卡（重复规则优用 expand 透出的 repeat_note，回退 RRULE 解读） -->
     <EventDetailCard
+      :new-slot="newSlot" @created="eventCreated"
       :event-id="detailId" :occurrence-date="detailOccurrenceDate"
       :repeat-note-hint="detailRepeatNote"
       @close="closeDetail" @saved="eventSaved"
@@ -221,6 +236,14 @@ useViewHotkeys(
 </template>
 
 <style scoped>
+.new-event-btn {
+  display: inline-flex; align-items: center; gap: 4px; flex: none; white-space: nowrap;
+  font-size: 12.5px; font-weight: 600; color: var(--btn-new-text); background: var(--btn-new-bg);
+  border-radius: var(--radius-pill); padding: 6px 11px;
+}
+.new-event-btn:hover { background: var(--btn-new-bg-hover); }
+.created { margin: 8px 16px 0; }
+.export-status { overflow-wrap: anywhere; }
 .export-status { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:10px 16px 0; padding:10px 12px; border:1px solid var(--line-2); border-radius:7px; color:var(--ink-2); font-size:12px; line-height:1.6; }
 .export-status span { flex:1; min-width:180px; }
 .export-status[role="alert"] { color:var(--terra-soft); }
@@ -322,7 +345,8 @@ useViewHotkeys(
   min-height: 0;
   padding: 12px 12px 18px;
   position: relative;
-  overflow: hidden;
+  overflow: auto;
+  scrollbar-width: thin;
 }
 .desk::before {
   content: '';

@@ -6,7 +6,7 @@
 import { defineStore } from 'pinia'
 import type { SSEEvent, SteerAccepted } from '../api/contracts/events'
 import type { components } from '../api/contracts/rest'
-import { http } from '../api/http'
+import { http, HttpError } from '../api/http'
 import type { BlackboardPage, ConversationState } from '../api/sessions'
 import type { UserAnswer, UserInputRequest } from '../api/userInput'
 import { SSERequestError, streamSSE } from '../api/sse'
@@ -47,7 +47,7 @@ export interface ToolCallItem {
   callId: string
   tool: string
   argsPreview: string
-  status: 'running' | 'ok' | 'error' | 'pending' | 'interrupted'
+  status: 'running' | 'ok' | 'error' | 'pending' | 'interrupted' | 'denied'
   resultPreview: string | null
   durationMs: number | null
   seq: number
@@ -58,6 +58,8 @@ export interface PendingApproval {
   tool: string
   args: Record<string, unknown>
   preview: string
+  before?: Record<string, unknown>
+  stale?: boolean
   grantAvailable: boolean
   busy?: boolean
   outcome: 'approved' | 'denied' | 'expired' | null
@@ -329,7 +331,7 @@ export function applyEvent(state: RunState, ev: SSEEvent): void {
     case 'tool_call_result': {
       const call = findToolCall(state, ev.call_id)
       if (call) {
-        call.status = ev.ok ? 'ok' : 'error'
+        call.status = ev.denied ? 'denied' : ev.ok ? 'ok' : 'error'
         call.resultPreview = ev.result_preview
         call.durationMs = ev.duration_ms
       }
@@ -341,6 +343,7 @@ export function applyEvent(state: RunState, ev: SSEEvent): void {
         tool: ev.tool,
         args: ev.args,
         preview: ev.preview,
+        ...(ev.before ? { before: ev.before } : {}),
         grantAvailable: ev.grant_available === true,
         outcome: null,
       }
@@ -472,6 +475,7 @@ export const useRunStore = defineStore('run', {
       if (this.hasLiveStream() || this.approvalLedger.some(a => a.busy) || this.questionRequests.some(q => q.busy)) return
       const approvals = state.approvals.map(a => ({ actionId: a.action_id, tool: a.tool, args: a.args,
         preview: a.preview, grantAvailable: a.grant_available,
+        ...(a.before ? { before: a.before } : {}), ...(a.stale ? { stale: true } : {}),
         outcome: a.status === 'pending' ? null : a.status === 'confirmed' ? 'approved' as const : a.status === 'rejected' ? 'denied' as const : 'expired' as const }))
       const plan = state.plan ? { planId: state.plan.id, title: state.plan.title, steps: state.plan.steps } : null
       const pending = state.status === 'awaiting_approval' || state.status === 'awaiting_input'
@@ -650,7 +654,7 @@ export const useRunStore = defineStore('run', {
     /** 批准指定审批卡（可选建立始终允许规则），按 ready_to_resume 决定是否立即续跑。 */
     async approve(actionId: number, grantAlways = false): Promise<void> {
       const entry = this.approvalLedger.find((x) => x.actionId === actionId)
-      if (activeAbort || !entry || entry.outcome || entry.busy) return
+      if (activeAbort || !entry || entry.outcome || entry.stale || entry.busy) return
       const cid = this.conversationId, rid = this.runId
       const owns = () => this.conversationId === cid && this.runId === rid && this.approvalLedger.includes(entry)
       entry.busy = true
@@ -663,6 +667,10 @@ export const useRunStore = defineStore('run', {
       } catch (e) {
         entry.busy = false
         if (!owns()) return
+        if (e instanceof HttpError && e.status === 409 && e.message.startsWith('记录已变更')) {
+          entry.stale = true
+          return
+        }
         this.error = { message: e instanceof Error ? e.message : '批准请求失败', retryable: true }
         return
       }

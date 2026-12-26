@@ -82,7 +82,7 @@ def create_subtasks(db: Session, task_id: int, items: list[SubtaskInput],
 def assign_task_to_day(db: Session, task_id: int, day: str,
                        start_time: str | None = None, end_time: str | None = None,
                        note: str = "") -> str:
-    """把任务排到某天（低风险直写，同日重复排 = 更新时间）。day 格式 YYYY-MM-DD；
+    """把任务排到某天。day 格式 YYYY-MM-DD。当天已有该任务时需核对修改，未提供的时间和备注保留。
     排程前先用 get_range_load 看负载、find_free_slots 找空闲、check_conflicts 查冲突。
     结束时间未明确且无法推断时先用 ask_user 问一句；用户不确定则只传 start_time，不编造 end_time。"""
     from zhishi.domain.schedule import service as ss
@@ -136,10 +136,12 @@ def check_in_habit(db: Session, habit_id: int, day: str | None = None,
 
 def write_journal(db: Session, content: str, mood: str | None = None,
                   day: str | None = None) -> str:
-    """写日记（低风险直写）。一天一篇：同一天再次写入为覆盖更新。day 缺省为今天。"""
+    """写日记。一天一篇，day 缺省为今天。已有日记时需核对全文替换，省略 mood 保留原心情。"""
     from zhishi.domain.journal import service as js
-    entry = js.upsert(db, date.fromisoformat(day) if day else date.today(),
-                      content=content, mood=mood)
+    when = date.fromisoformat(day) if day else date.today()
+    if mood is None and (previous := js.get_entry(db, when)) is not None:
+        mood = previous.mood
+    entry = js.upsert(db, when, content=content, mood=mood)
     return _json({"date": entry.date.isoformat(), "mood": entry.mood})
 
 
@@ -431,10 +433,10 @@ def import_web_resources(db: Session, resources: list[ResourceInput],
 _WRITE_SPECS = [
     ToolSpec("create_task", create_task.__doc__ or "", "safe", None, create_task),
     ToolSpec("create_subtasks", create_subtasks.__doc__ or "", "safe", None, create_subtasks),
-    ToolSpec("assign_task_to_day", assign_task_to_day.__doc__ or "", "safe", None, assign_task_to_day),
+    ToolSpec("assign_task_to_day", assign_task_to_day.__doc__ or "", "confirm", None, assign_task_to_day),
     ToolSpec("create_event", create_event.__doc__ or "", "safe", None, create_event),
     ToolSpec("check_in_habit", check_in_habit.__doc__ or "", "safe", "feature_habits_enabled", check_in_habit),
-    ToolSpec("write_journal", write_journal.__doc__ or "", "safe", "feature_journal_enabled", write_journal),
+    ToolSpec("write_journal", write_journal.__doc__ or "", "confirm", "feature_journal_enabled", write_journal),
     ToolSpec("update_kr_progress", update_kr_progress.__doc__ or "", "safe", "feature_goals_enabled", update_kr_progress),
     ToolSpec("start_timer", start_timer.__doc__ or "", "safe", "feature_focus_enabled", start_timer),
     ToolSpec("stop_timer", stop_timer.__doc__ or "", "safe", "feature_focus_enabled", stop_timer),

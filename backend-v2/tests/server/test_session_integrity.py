@@ -10,6 +10,39 @@ from zhishi.server.app import create_app
 from zhishi.server.routes import ai
 
 
+def test_state_uses_saved_round_count_and_reads_legacy_history(tmp_path, monkeypatch):
+    from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart
+    from zhishi.agent.session_store import begin_turn, checkpoint
+    from zhishi.domain.models import AIConversation, AIMessage
+
+    with TestClient(create_app(data_dir=tmp_path)) as client:
+        with client.app.state.session_factory() as db:
+            conv = AIConversation(title='轮次统计')
+            db.add(conv)
+            db.commit()
+            cid = conv.id
+            history = [ModelRequest(parts=[UserPromptPart('第一轮')]), ModelResponse(parts=[TextPart('答复')])]
+            run, msg = begin_turn(db, cid, 'count-rounds', '第二轮', history)
+            history.append(ModelRequest(parts=[UserPromptPart('第二轮')]))
+            checkpoint(db, run, msg, history, [], status='completed')
+            mid = msg.id
+
+        path = f'/ai/conversations/{cid}/state'
+        with monkeypatch.context() as patch:
+            def unexpected_read(*args):
+                raise AssertionError('状态轮询不应重新解析已统计的上下文')
+            patch.setattr(ai, '_raw_conversation_history', unexpected_read)
+            assert client.get(path).json()['working_rounds'] == 2
+
+        with client.app.state.session_factory() as db:
+            msg = db.get(AIMessage, mid)
+            display = json.loads(msg.display_json)
+            del display['working_rounds']
+            msg.display_json = json.dumps(display)
+            db.commit()
+        assert client.get(path).json()['working_rounds'] == 2
+
+
 def test_provider_failure_keeps_accepted_input_partial_reply_and_next_turn(tmp_path, monkeypatch):
     observed = []
     calls = 0

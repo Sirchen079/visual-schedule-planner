@@ -57,6 +57,7 @@ class ToolCallResult(_Frame):
     type: Literal["tool_call_result"] = "tool_call_result"
     call_id: str
     ok: bool
+    denied: bool = False
     result_preview: str
     duration_ms: int
 
@@ -67,6 +68,7 @@ class ToolApprovalRequested(_Frame):
     tool: str
     args: dict[str, Any]
     preview: str
+    before: dict[str, Any] | None = None
     grant_available: bool = True
 
 

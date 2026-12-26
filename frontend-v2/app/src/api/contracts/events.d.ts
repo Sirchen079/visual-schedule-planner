@@ -64,6 +64,7 @@ export interface ToolCallResult {
   type: "tool_call_result";
   call_id: string;
   ok: boolean;
+  denied?: boolean;
   result_preview: string;
   duration_ms: number;
 }
@@ -76,6 +77,7 @@ export interface ToolApprovalRequested {
   tool: string;
   args: Record<string, unknown>;
   preview: string;
+  before?: Record<string, unknown> | null;
   grant_available?: boolean;
 }
 

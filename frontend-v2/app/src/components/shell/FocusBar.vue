@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * 番茄钟浮动条（壳层右下 fixed，全页面可见，不遮挡主内容）。
+ * 番茄钟位于工作区底栏，记录和计时表单向上展开。
  * 两态：
  * - 空闲：小条「专注 · 今日已专注 X 分钟」+「记录」入口；点小条展开开始表单（任务标题可空、
  *   专注/休息切换、开始），点「记录」展开今日记录面板（起止/分钟/两段确认删除）
@@ -230,15 +230,15 @@ onUnmounted(() => {
 
 <style scoped>
 .focusbar {
-  position: fixed;
-  right: 16px;
-  bottom: 16px;
+  position: relative;
+  margin-left: auto;
+  min-width: 0;
   z-index: 25;
   display: flex;
   flex-direction: column;
   gap: 6px;
   align-items: stretch;
-  max-width: min(420px, calc(100vw - 32px));
+  max-width: min(420px, 100%);
 }
 
 /* 空闲小条 */
@@ -257,8 +257,7 @@ onUnmounted(() => {
   background: var(--bg-raise);
   border: 1px solid var(--line-2);
   border-radius: var(--radius-pill);
-  padding: 7px 14px;
-  box-shadow: var(--shadow-panel);
+  padding: 6px 12px;
 }
 .idle:hover {
   border-color: var(--line-hover);
@@ -282,8 +281,7 @@ onUnmounted(() => {
   background: var(--bg-raise);
   border: 1px solid var(--line-2);
   border-radius: var(--radius-pill);
-  padding: 7px 12px;
-  box-shadow: var(--shadow-panel);
+  padding: 6px 12px;
 }
 .rec-btn:hover {
   border-color: var(--line-hover);
@@ -294,6 +292,9 @@ onUnmounted(() => {
 
 /* 今日记录面板：浮动条上方、右下对齐，超高滚动 */
 .logs-panel {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 10px);
   align-self: flex-end;
   width: min(360px, calc(100vw - 32px));
   max-height: min(320px, 45vh);
@@ -434,8 +435,7 @@ onUnmounted(() => {
   background: var(--bg-raise);
   border: 1px solid var(--line-2);
   border-radius: var(--radius-l);
-  padding: 8px 10px 8px 14px;
-  box-shadow: var(--shadow-panel);
+  padding: 4px 6px 4px 10px;
 }
 .kind {
   flex: none;
@@ -491,6 +491,10 @@ onUnmounted(() => {
 
 /* 开始表单 */
 .form {
+  position: absolute;
+  right: 0;
+  bottom: -16px;
+  width: min(330px, calc(100vw - var(--rail-w) - 24px));
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -584,17 +588,8 @@ onUnmounted(() => {
   padding: 6px 10px;
 }
 
-@media (max-width: 880px) {
-  .focusbar {
-    right: 10px;
-    bottom: 10px;
-    max-width: calc(100vw - 20px);
-  }
-  .form {
-    width: min(320px, calc(100vw - 20px));
-  }
-  .logs-panel {
-    width: min(320px, calc(100vw - 20px));
-  }
+@media (max-width: 560px) {
+  .idle-today, .idle-dot { display: none; }
+  .logs-panel { width: calc(100vw - var(--rail-w) - 24px); }
 }
 </style>

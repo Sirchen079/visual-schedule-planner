@@ -1,3 +1,25 @@
+/* 数字和西文随安装包提供。中文使用设备上的字体，离线启动不请求远程样式表。 */
+@font-face {
+  font-family: 'Fraunces'; font-weight: 100 900; font-display: swap;
+  src: url('@fontsource-variable/fraunces/files/fraunces-latin-standard-normal.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Inter'; font-weight: 100 900; font-display: swap;
+  src: url('@fontsource-variable/inter/files/inter-latin-wght-normal.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'JetBrains Mono'; font-weight: 100 800; font-display: swap;
+  src: url('@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Newsreader'; font-weight: 200 800; font-display: swap;
+  src: url('@fontsource-variable/newsreader/files/newsreader-latin-standard-normal.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Newsreader'; font-weight: 200 800; font-style: italic; font-display: swap;
+  src: url('@fontsource-variable/newsreader/files/newsreader-latin-standard-italic.woff2') format('woff2');
+}
+
 /**
  * 应用主题变量。组件通过语义变量引用颜色、字体、间距和状态样式。
  * 日历与报告使用独立的纸面色板。
@@ -97,13 +119,13 @@
   --shadow-panel: 0 14px 40px rgba(0, 0, 0, 0.45); /* 浮层面板投影 */
 
   /* ---- 字体 ---- */
-  --serif: 'Fraunces', 'Noto Serif SC', Georgia, serif;
+  --serif: 'Fraunces', 'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', Georgia, 'SimSun', serif;
   --sans: 'Inter', 'Noto Sans SC', -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif;
-  --mono: 'JetBrains Mono', 'Noto Sans SC', Consolas, monospace;
+  --mono: 'JetBrains Mono', Consolas, 'Noto Sans SC', 'Microsoft YaHei', monospace;
 
   /* ---- 尺寸 ---- */
   --rail-w: 60px;
-  --chat-w: 570px;
+  --chat-w: clamp(364px, 33vw, 570px);
   --radius-s: 7px;
   --radius-m: 10px;
   --radius-l: 12px;
@@ -121,8 +143,7 @@
   --paper-accent-deep: #c6613f; /* 深赤陶，hover/强调（--pterra-deep） */
   --paper-accent-text: #a34d26; /* 赤陶文字色，纸底对比达标（--pterra-text） */
   --paper-tint: #ece6d6; /* 暖调晕染底（--ptint） */
-  /* 纸面展示衬线用 Newsreader（--serif-paper），需在 index.html 字体链接中补 Newsreader */
-  --serif-paper: 'Newsreader', 'Noto Serif SC', Georgia, serif;
+  --serif-paper: 'Newsreader', 'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', Georgia, 'SimSun', serif;
 
   /** 纸面阴影。 */  --paper-edge: rgba(255, 240, 214, 0.16); /* 纸外缘受光 */
   --paper-inset-hi: rgba(255, 255, 255, 0.55); /* 纸内顶部受光 */

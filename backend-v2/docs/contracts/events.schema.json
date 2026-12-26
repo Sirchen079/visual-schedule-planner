@@ -309,6 +309,11 @@
           "title": "Ok",
           "type": "boolean"
         },
+        "denied": {
+          "default": false,
+          "title": "Denied",
+          "type": "boolean"
+        },
         "result_preview": {
           "title": "Result Preview",
           "type": "string"
@@ -357,6 +362,19 @@
         "preview": {
           "title": "Preview",
           "type": "string"
+        },
+        "before": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Before"
         },
         "grant_available": {
           "default": true,

@@ -10,7 +10,7 @@ const titles = ['欢迎使用知时', '点这里，新建一条待办', '写下�
 const descriptions = [
   '跟着亮框和箭头，试着记一条待办。也可以点“先去使用”，以后从教程里继续。',
   '点击亮框中的“新建任务”，打开输入框。',
-  '在输入框写下要做的事，例如“取快递”。日期和优先级可以先不改。写好后点“填好了”。',
+  '输入任务标题，按 Enter 保存。也可以点“填好了”，跟着提示完成创建。',
   '点击“创建”或按 Enter 保存，成功后指引会自动继续。如果保存失败，按页面提示重试。',
   '任务已经保存在看板上。做完后点前面的圆圈标记完成，误点可以再点一次取消。',
 ]
@@ -23,7 +23,7 @@ const target = ref<HTMLElement | null>(null)
 const ready = ref(false)
 const viewport = ref({ w: innerWidth, h: innerHeight })
 const hole = ref<{ x: number; y: number; w: number; h: number } | null>(null)
-const position = ref({ left: '16px', top: '16px' })
+const position = ref({ left: '16px', top: '16px', maxHeight: 'calc(100dvh - 24px)' })
 const arrow = ref('')
 const missing = computed(() => help.tourStep > 0 && help.tourStep < TOUR_END && !target.value)
 let timer: ReturnType<typeof setInterval> | undefined
@@ -62,18 +62,27 @@ function update() {
   const r = target.value?.getBoundingClientRect()
   const x = Math.max(4, (r?.left ?? 4) - 5), y = Math.max(4, (r?.top ?? 4) - 5)
   hole.value = r ? { x, y, w: Math.max(0, Math.min(w - 4, r.right + 5) - x), h: Math.max(0, Math.min(h - 4, r.bottom + 5) - y) } : null
-  const cw = card.value?.offsetWidth ?? Math.min(360, w - 24), ch = card.value?.offsetHeight ?? 300
+  const cw = card.value?.offsetWidth ?? Math.min(360, w - 24)
+  const content = card.value?.querySelector('.tour-content')
+  const naturalHeight = (card.value?.offsetHeight ?? 300) + (content ? content.scrollHeight - content.clientHeight : 0)
+  let maxHeight = h - 24
+  let ch = Math.min(maxHeight, naturalHeight)
   let left = (w - cw) / 2, top = (h - ch) / 2
   const t = hole.value
   if (t) {
-    if (h - t.y - t.h >= ch + 32) { left = t.x; top = t.y + t.h + 24 }
-    else if (t.y >= ch + 32) { left = t.x; top = t.y - ch - 24 }
-    else if (w - t.x - t.w >= cw + 32) { left = t.x + t.w + 24; top = t.y }
-    else if (t.x >= cw + 32) { left = t.x - cw - 24; top = t.y }
-    else { top = h - ch - 12; left = (w - cw) / 2 }
+    const below = h - t.y - t.h - 36, above = t.y - 36
+    if (below >= ch) { left = t.x; top = t.y + t.h + 24 }
+    else if (above >= ch) { left = t.x; top = t.y - ch - 24 }
+    else if (w - t.x - t.w >= cw + 36) { left = t.x + t.w + 24; top = t.y }
+    else if (t.x >= cw + 36) { left = t.x - cw - 24; top = t.y }
+    else if (Math.max(below, above) >= 280) {
+      // 避开横跨页面的工具栏，保留标题和操作，正文在卡内滚动。
+      maxHeight = ch = Math.max(below, above)
+      top = below >= above ? t.y + t.h + 24 : 12
+    }
   }
   left = Math.max(12, Math.min(w - cw - 12, left)); top = Math.max(12, Math.min(h - ch - 12, top))
-  position.value = { left: `${left}px`, top: `${top}px` }
+  position.value = { left: `${left}px`, top: `${top}px`, maxHeight: `${maxHeight}px` }
   if (t) {
     const tx = t.x + t.w / 2, ty = t.y + t.h / 2
     const sx = Math.max(left + 18, Math.min(left + cw - 18, tx))
@@ -138,7 +147,12 @@ watch(() => help.tourOpen, async open => {
     timer = setInterval(update, 120)
   } else if (!help.guideOpen && previousFocus?.isConnected) previousFocus.focus()
 }, { immediate: true, flush: 'post' })
-watch(() => [help.tourStep, help.tourPhase, collapsed.value], async () => { await nextTick(); update(); card.value?.focus() })
+watch(() => [help.tourStep, help.tourPhase, collapsed.value], async () => {
+  await nextTick()
+  update()
+  if (help.tourStep >= 1 && help.tourStep <= 3 && target.value) target.value.focus()
+  else card.value?.focus()
+})
 watch(() => [help.tourStep, help.tourPhase], () => {
   collapsed.value = false
   card.value?.querySelector('.tour-content')?.scrollTo(0, 0)
@@ -172,12 +186,12 @@ onBeforeUnmount(() => { if (timer) clearInterval(timer); document.removeEventLis
           <p v-if="help.tourPhase === 'entry'" class="example">{{ feature.example }}</p>
           <ol v-else class="lesson-steps"><li v-for="step in feature.steps" :key="step">{{ step }}</li></ol>
           <div class="extra"><button @click="openArticle">完整操作教程</button><button v-if="feature.id === 'settings' || feature.id === 'chat'" @click="openApi">AI 接入教程</button></div>
-          <button v-if="help.tourPhase === 'page'" class="practice-toggle" @click="collapsed = true">收起提示，按步骤操作 ↘</button>
         </template>
         <p v-if="missing" class="hint" role="status">{{ feature ? '当前入口可能未显示。可以用下方按钮打开栏目，或查看完整操作教程。' : '当前没找到对应控件。可返回看板重试，或从目录选择栏目。' }}</p>
         </div>
         <footer>
           <button class="skip" @click="help.finishTour('skipped')">先去使用</button>
+          <button v-if="feature && help.tourPhase === 'page'" class="practice-toggle" aria-label="收起提示，按步骤操作" @click="collapsed = true">收起提示</button>
           <button v-if="help.tourStep === 2" @click="help.tourStep = FEATURE_START">跳过练习</button>
           <template v-if="feature"><button v-if="help.tourPhase === 'entry'" class="primary" @click="openFeature">打开栏目，跟着学 →</button><button v-else class="primary" @click="next">看过了，{{ help.tourStep === TOUR_END - 1 ? '完成本次学习' : '下一栏目' }} →</button></template>
           <button v-else-if="help.tourStep === 0 || missing && help.tourStep < 5" class="primary" @click="begin">{{ help.tourStep === 0 ? '开始，一步步来' : '返回看板重试' }}</button>
@@ -215,7 +229,9 @@ button:focus-visible { outline:2px solid var(--amber); outline-offset:2px; }
 .primary { background:var(--amber-wash-strong); color:var(--amber-soft); border:1px solid var(--amber-border); font-weight:600; }
 .extra { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:16px; }.extra button { border:1px solid var(--line-2); }
 .tour-directory { display:block; font-size:12px; color:var(--ink-3); margin-top:10px; }.tour-directory select { display:block; width:100%; margin-top:5px; padding:8px; border:1px solid var(--line-2); border-radius:7px; background:var(--bg-sink); color:var(--ink); }
-.resume-lesson { position:fixed; bottom:20px; right:20px; max-width:calc(100vw - 40px); pointer-events:auto; background:var(--bg-raise); color:var(--amber-soft); border:1px solid var(--amber-border); box-shadow:var(--shadow-panel); }.practice-toggle { margin:0 0 12px; color:var(--amber-soft); }
+.resume-lesson { position:fixed; bottom:56px; right:20px; max-width:calc(100vw - 40px); pointer-events:auto; background:var(--bg-raise); color:var(--amber-soft); border:1px solid var(--amber-border); box-shadow:var(--shadow-panel); }
+.practice-toggle { color:var(--amber-soft); padding-inline:4px; }
+@media(max-width:1000px) { .tour-card { width:340px; padding:12px 14px; } }
 .lesson-steps { list-style:decimal; padding-left:20px; font-size:13px; line-height:1.8; color:var(--ink-2); margin-bottom:14px; }.lesson-steps li { margin:6px 0; }.example { font-size:13px; }
 @media(max-height:540px) { .tour-card { padding:12px 16px; width:330px; }h2 { font-size:18px; margin:4px 0; }p { font-size:13px; line-height:1.6; margin-bottom:10px; } }
 </style>

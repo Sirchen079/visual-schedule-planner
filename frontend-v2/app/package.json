@@ -12,6 +12,10 @@
     "test:watch": "vitest"
   },
   "dependencies": {
+    "@fontsource-variable/fraunces": "6.0.0",
+    "@fontsource-variable/inter": "6.0.0",
+    "@fontsource-variable/jetbrains-mono": "6.0.0",
+    "@fontsource-variable/newsreader": "6.0.0",
     "@mdit/plugin-alert": "^2.0.1",
     "@mdit/plugin-footnote": "^1.1.1",
     "@mdit/plugin-katex": "1.1.1",

@@ -12,6 +12,69 @@ beforeEach(() => setActivePinia(createPinia()))
 afterEach(() => { useRunStore().reset(null); vi.unstubAllGlobals() })
 
 describe('durable sessions and late asynchronous responses', () => {
+  it('reuses saved messages while idle and reloads updates from another window', async () => {
+    const conv = useConversationStore()
+    conv.activeId = 12
+    const state = { conversation_id: 12, status: 'completed', latest_run_id: 'abc', active_run_id: null as string | null,
+      approvals: [], plan: null, can_resume: false, message_count: 1, archive_count: 0, working_rounds: 1,
+      summary: '', model: 'test', context_window: null }
+    const fetch = vi.fn(async (url: string) => url.endsWith('/state') ? json(state) : json([message(1, state.status)]))
+    vi.stubGlobal('fetch', fetch)
+    await conv.syncState()
+    await conv.syncState()
+    expect(fetch.mock.calls.filter(([url]) => url.endsWith('/12'))).toHaveLength(1)
+    state.active_run_id = state.latest_run_id = 'def'
+    state.status = 'running'
+    await conv.syncState()
+    await conv.syncState()
+    expect(fetch.mock.calls.filter(([url]) => url.endsWith('/12'))).toHaveLength(3)
+    state.status = 'completed'
+    state.active_run_id = null
+    await conv.syncState()
+    expect(conv.messages[0].display.text).toBe('completed')
+  })
+
+  it('accepts a follow-up while the original response stream is still running', async () => {
+    const conv = useConversationStore()
+    const run = useRunStore()
+    let streamController!: ReadableStreamDefaultController<Uint8Array>
+    const response = new ReadableStream<Uint8Array>({ start(controller) { streamController = controller } })
+    const push = (event: Record<string, unknown>) => streamController.enqueue(
+      new TextEncoder().encode(`data: ${JSON.stringify({ v: 1, ...event })}\n\n`),
+    )
+    const fetch = vi.fn(async (url: string) => {
+      if (url === '/ai/chat/stream') return new Response(response, { headers: { 'Content-Type': 'text/event-stream' } })
+      if (url.endsWith('/steer')) return json({ run_id: 'abc' })
+      return json([])
+    })
+    vi.stubGlobal('fetch', fetch)
+    const sending = conv.sendMessage('第一条')
+    push({ type: 'run_started', run_id: 'abc', conversation_id: 42 })
+    await vi.waitFor(() => expect(conv.activeId).toBe(42))
+    expect(conv.sending).toBe(false)
+    expect(run.hasLiveStream()).toBe(true)
+    await conv.sendMessage('补充一句')
+    expect(fetch.mock.calls.filter(([url]) => url.endsWith('/steer'))).toHaveLength(1)
+    const entry = conv.steerEntries[0]
+    expect(entry.text).toBe('补充一句')
+    push({ type: 'steer_accepted', token: entry.token, message_id: 33, run_id: 'abc' })
+    push({ type: 'done', run_id: 'abc' })
+    streamController.close()
+    await sending
+    expect(fetch.mock.calls.filter(([url]) => url === '/ai/chat/stream')).toHaveLength(1)
+  })
+
+  it('does not send pending text while the conversation is waiting for approval', async () => {
+    const conv = useConversationStore(), run = useRunStore()
+    conv.activeId = run.conversationId = 1
+    run.phase = 'awaiting_approval'
+    conv.draftText = '下一条请求'
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    await conv.sendMessage(conv.draftText)
+    expect(conv.draftText).toBe('下一条请求')
+    expect(fetch).not.toHaveBeenCalled()
+  })
   it('a failed selection retains the old conversation and its draft', async () => {
     const conv = useConversationStore()
     conv.activeId = 1; conv.messages = [message(1,'A原文')]; conv.draftText='A草稿'
@@ -69,6 +132,49 @@ describe('durable sessions and late asynchronous responses', () => {
     run.reset(2); run.planCard={planId:1,title:'B计划',steps:[]}
     response.resolve(json({ok:true})); await rejecting
     expect(run.planCard?.title).toBe('B计划')
+  })
+  it('groups consecutive keystrokes, keeping both chat and question drafts in memory', async () => {
+    vi.useFakeTimers()
+    try {
+      const conv = useConversationStore()
+      conv.initialized = true
+      const write = vi.fn(async (_url: string, init: RequestInit) => json({ ...JSON.parse(String(init.body)), revision: 1 }))
+      vi.stubGlobal('fetch', write)
+      for (const letter of '计划周末出行') {
+        conv.draftText += letter
+        conv.saveDraft(true)
+        await vi.advanceTimersByTimeAsync(80)
+      }
+      conv.saveQuestionDraft(4, { when: { selected: [], text: '周六' } })
+      expect(conv.drafts.new.text).toBe('计划周末出行')
+      expect(conv.questionDrafts[4].when.text).toBe('周六')
+      expect(write).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(300)
+      expect(write).toHaveBeenCalledOnce()
+      const state = JSON.parse(String(write.mock.calls[0][1].body)).state
+      expect(state.drafts.new.text).toBe('计划周末出行')
+      expect(state.question_drafts[4].when.text).toBe('周六')
+      expect(conv.workspaceDirty).toBe(false)
+    } finally { vi.useRealTimers() }
+  })
+  it('flushes the current draft immediately on a switch and cancels the typing timer', async () => {
+    vi.useFakeTimers()
+    try {
+      const conv = useConversationStore()
+      conv.initialized = true
+      conv.activeId = 3
+      const write = vi.fn(async (_url: string, init: RequestInit) => json({ ...JSON.parse(String(init.body)), revision: 1 }))
+      vi.stubGlobal('fetch', write)
+      conv.draftText = '保留这段输入'
+      conv.saveDraft(true)
+      conv.startNew()
+      expect(write).toHaveBeenCalledOnce()
+      const state = JSON.parse(String(write.mock.calls[0][1].body)).state
+      expect(state.drafts[3].text).toBe('保留这段输入')
+      expect(state.active_id).toBeNull()
+      await vi.advanceTimersByTimeAsync(500)
+      expect(write).toHaveBeenCalledOnce()
+    } finally { vi.useRealTimers() }
   })
   it('serializes workspace saves so a late older write cannot overwrite a newer draft', async () => {
     const conv=useConversationStore(), first=pending<Response>(), bodies:any[]=[]

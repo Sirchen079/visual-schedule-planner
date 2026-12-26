@@ -135,12 +135,13 @@ async def cancel_pending(cid: int, body: CancelPendingBody, request: Request, db
 @router.get('/conversations/{cid}/state', response_model=ConversationStateOut)
 def conversation_state(cid: int, request: Request, db: Database):
     from zhishi.agent.compaction import _round_starts
-    from zhishi.agent.permissions import IRREVOCABLE_TOOLS
+    from zhishi.agent.permissions import grant_available
+    from zhishi.agent.approval_preview import current_day_review
     from zhishi.server.routes.ai import _batch_consumed, _raw_conversation_history
     conv = db.get(AIConversation,cid)
     if conv is None:
         raise HTTPException(404, '会话不存在')
-    latest = db.scalar(select(AIRun).where(AIRun.conversation_id==cid).order_by(AIRun.created_at.desc()))
+    latest = db.scalar(select(AIRun).where(AIRun.conversation_id==cid).order_by(AIRun.created_at.desc()).limit(1))
     actions = []
     questions = []
     if latest and latest.status in ('awaiting_approval', 'awaiting_input') and not _batch_consumed(db, {latest.run_id}):
@@ -151,18 +152,32 @@ def conversation_state(cid: int, request: Request, db: Database):
         questions = [to_read(row).model_dump() for row in db.scalars(select(AIUserInput).where(
             AIUserInput.conversation_id == cid, AIUserInput.run_id == latest.run_id).order_by(AIUserInput.id))]
     meta = metadata(conv.meta_json)
+    # 新消息写入时已统计可用轮数。旧记录在读取时沿用原来的上下文边界判定。
+    last = db.scalar(select(AIMessage.display_json).where(
+        AIMessage.conversation_id == cid, AIMessage.history_json != '[]',
+    ).order_by(AIMessage.id.desc()).limit(1))
+    rounds = metadata(last).get('working_rounds')
+    if rounds is None:
+        rounds = len(_round_starts(_raw_conversation_history(db, cid) or []))
     cfg = db.scalar(select(AIConfig).where(AIConfig.enabled.is_(True)))
+    approvals = []
+    for action in actions:
+        args = metadata(action.args_json)
+        approvals.append({
+            'action_id': action.id, 'tool': action.tool_name, 'args': args, 'preview': action.preview,
+            'grant_available': grant_available(action.tool_name), 'status': action.status,
+            **current_day_review(db, action, args),
+        })
     return ConversationStateOut(conversation_id=cid,
         active_run_id=request.app.state.active_runs.get(cid),
         latest_run_id=latest.run_id if latest else None, status=latest.status if latest else 'idle',
-        approvals=[{'action_id': a.id, 'tool': a.tool_name, 'args': metadata(a.args_json), 'preview': a.preview,
-            'grant_available': a.tool_name not in IRREVOCABLE_TOOLS, 'status': a.status} for a in actions],
+        approvals=approvals,
         plan=next((p for p in reversed(meta.get('plans',[])) if p.get('status')=='proposed'),None),
         can_resume=bool(actions or questions) and all(a.status in ('confirmed','rejected') for a in actions)
                    and all(q['status'] in ('answered','skipped') for q in questions),
         message_count=db.scalar(select(func.count()).select_from(AIMessage).where(AIMessage.conversation_id==cid)),
         archive_count=db.scalar(select(func.count()).select_from(AIContextCheckpoint).where(AIContextCheckpoint.conversation_id==cid)),
-        working_rounds=len(_round_starts(_raw_conversation_history(db,cid) or [])),
+        working_rounds=rounds,
         summary=meta.get('summary',''), model=cfg.model if cfg else '', context_window=cfg.context_window if cfg else None,
         questions=questions, work_plan=meta.get('work_plan', []), blackboard=meta.get('blackboard'))
 

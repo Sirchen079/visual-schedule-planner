@@ -3,9 +3,11 @@
  * 对话侧栏：组合会话列表、消息时间线、执行状态和输入框。
  */
 import { computed, nextTick, ref, watch, onMounted, onUnmounted } from 'vue'
+import { useResizeObserver } from '@vueuse/core'
 import { useRoute, useRouter } from 'vue-router'
 import { useConversationStore } from '../../stores/conversation'
 import { useRunStore } from '../../stores/run'
+import { useSettingsStore } from '../../stores/settings'
 import AppIcon from '../AppIcon.vue'
 import BlackboardPanel from './BlackboardPanel.vue'
 import ChatInput from './ChatInput.vue'
@@ -15,8 +17,19 @@ import QueueBar from './QueueBar.vue'
 import RunStatusBar from './RunStatusBar.vue'
 import WorkPlanSummary from './WorkPlanSummary.vue'
 
+const props = withDefaults(defineProps<{ visible?: boolean }>(), { visible: true })
+const emit = defineEmits<{ close: [] }>()
 const run = useRunStore()
 const conv = useConversationStore()
+const settings = useSettingsStore()
+const activeModel = computed(() => settings.configs?.find(c => c.enabled))
+const needsModel = computed(() => !!settings.configs && !activeModel.value)
+function modelSettings() {
+  const path = '/settings?section=configs'
+  if (route.fullPath === path) document.getElementById('settings-configs')?.scrollIntoView({ block: 'start' })
+  else void router.push(path)
+  if (conv.surface === 'main' && window.matchMedia('(max-width: 1119px)').matches) emit('close')
+}
 const route = useRoute()
 const router = useRouter()
 
@@ -37,34 +50,80 @@ const ownsRun = computed(() => run.conversationId === conv.activeId)
 let syncTimer: ReturnType<typeof setInterval> | undefined
 const synchronize = () => { if (document.visibilityState !== 'hidden') { void conv.syncState(); if (conv.workspaceDirty) void conv.flushWorkspace() } }
 onMounted(() => {
+  if (!settings.configs && !settings.loadingConfigs) void settings.loadConfigs()
   void conv.initialize()
   syncTimer = setInterval(synchronize, 2500)
   window.addEventListener('focus', synchronize)
+  window.addEventListener('pagehide', conv.flushWorkspace)
+  window.addEventListener('blur', conv.flushWorkspace)
 })
-onUnmounted(() => { clearInterval(syncTimer); window.removeEventListener('focus', synchronize) })
+onUnmounted(() => {
+  clearInterval(syncTimer)
+  window.removeEventListener('focus', synchronize)
+  window.removeEventListener('pagehide', conv.flushWorkspace)
+  window.removeEventListener('blur', conv.flushWorkspace)
+  void conv.flushWorkspace()
+})
 
 const listOpen = ref(false)
 const scroller = ref<HTMLElement | null>(null)
 
-/** 新内容到达时贴底（用户手动上滚超过一屏时则不打扰）。 */
+// 在内容更新前判断用户是否在底部，避免长回复或审批卡刚插入就把视口留在上方。
+const readingEarlier = ref(false)
+const firstPending = computed(() => ownsRun.value ? run.approvalLedger.find(a => !a.outcome)?.actionId : null)
+function destination(el: HTMLElement) {
+  const pending = el.querySelector<HTMLElement>('.approve:not([data-resolved]), .question-card[data-pending]')
+  const end = el.scrollHeight - el.clientHeight
+  if (!pending) return end
+  const top = el.scrollTop + pending.getBoundingClientRect().top - el.getBoundingClientRect().top
+  return Math.max(0, Math.min(end, top - 10))
+}
+function trackScroll() {
+  const el = scroller.value
+  if (el && props.visible) readingEarlier.value = destination(el) - el.scrollTop > 72
+}
+function latest() {
+  const el = scroller.value
+  if (el) el.scrollTop = destination(el)
+  readingEarlier.value = false
+}
+// 快捷键只操作当前能看到的按钮。滚到历史消息、打开会话列表或其他浮层时不响应。
+function approvalVisible() {
+  if (!props.visible || !firstPending.value || listOpen.value) return false
+  const button = scroller.value?.querySelector<HTMLButtonElement>('.approve:not([data-resolved]) .btn-no')
+  if (!button || button.disabled) return false
+  const rect = button.getBoundingClientRect()
+  return button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2))
+}
+defineExpose({ approvalVisible })
+// 首次载入公式、长消息或附件会在渲染后再次改变高度。
+const threadItems = ref<HTMLElement | null>(null)
+useResizeObserver(threadItems, () => {
+  if (props.visible && !readingEarlier.value) latest()
+})
+watch(() => conv.activeId, () => {
+  listOpen.value = false
+  readingEarlier.value = false
+})
+watch(() => props.visible, visible => {
+  if (!visible) listOpen.value = false
+  else if (!readingEarlier.value) void nextTick(latest)
+})
 watch(
   () => [
+    conv.activeId,
+    conv.loading,
     conv.messages.length,
     run.segments.map((s) => s.content.length).join(','),
     run.toolCalls.length,
     run.sentMessage,
-    run.approvalLedger.length, // 审批卡列表化：卡数与落章都要贴底
+    run.approvalLedger.length,
     run.approvalLedger.map((x) => x.outcome ?? '').join(','),
     run.planCard?.planId,
-    run.questionRequests.length,
+    run.questionRequests.map(q => q.status).join(','),
   ],
   () => {
-    void nextTick(() => {
-      const el = scroller.value
-      if (!el) return
-      const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 240
-      if (nearBottom) el.scrollTop = el.scrollHeight
-    })
+    if (props.visible && !readingEarlier.value) void nextTick(latest)
   },
 )
 
@@ -82,7 +141,7 @@ watch(
 </script>
 
 <template>
-  <aside class="chat">
+  <aside v-show="visible" class="chat" aria-label="知时对话">
     <header class="chat-head">
       <div class="head-text">
         <div class="t">{{ conv.activeTitle }}</div>
@@ -98,6 +157,9 @@ watch(
         <button class="ibtn" title="新建会话" :disabled="run.hasLiveStream() || conv.sending || conv.initializing" @click="conv.startNew()">
           <AppIcon name="plus" :size="16" />
         </button>
+        <button v-if="conv.surface === 'main'" class="ibtn" title="收起对话" aria-label="收起对话" @click="emit('close')">
+          <AppIcon name="x" :size="16" />
+        </button>
       </div>
     </header>
 
@@ -109,15 +171,22 @@ watch(
       <p v-else>尚未生成会话摘要。</p>
     </details>
     <p v-if="conv.loading || conv.initializing" class="context-state">正在加载会话…</p>
-    <div class="thread" ref="scroller">
-      <ChatThread />
-      <WorkPlanSummary v-if="ownsRun" :steps="run.workPlanSteps" />
+    <div class="thread" ref="scroller" @scroll.passive="trackScroll">
+      <div ref="threadItems">
+        <ChatThread :needs-model="needsModel" @configure="modelSettings" />
+        <WorkPlanSummary v-if="ownsRun" :steps="run.workPlanSteps" />
+      </div>
+    </div>
+    <div v-if="readingEarlier" class="jump">
+      <button @click="latest">
+        <AppIcon name="chevron-down" :size="14" />{{ headStatus === 'approval' ? '查看待审批操作' : headStatus === 'input' ? '查看待回答问题' : '回到最新' }}
+      </button>
     </div>
 
     <BlackboardPanel v-if="ownsRun" />
     <RunStatusBar v-if="ownsRun" />
     <QueueBar />
-    <ChatInput />
+    <ChatInput :model-name="activeModel?.model" :needs-model="needsModel" @configure="modelSettings" />
 
     <ConversationList v-if="listOpen" @close="listOpen = false" />
   </aside>
@@ -138,20 +207,14 @@ watch(
   flex-direction: column;
   position: relative;
   min-width: 0;
-}
-/* ---- 窄屏（<1000px）抽屉态：class 由 App.vue 依 matchMedia + 开关状态 fallthrough 下发 ----
- * chat-drawer-hidden：抽屉关，不占 flex 位，内容区占满导航轨以外全部宽度；
- * chat-as-drawer：抽屉开，fixed 浮层（层谱：背衬 35 之上、通知面板 40 之下）。
- * ≥1000px 两个 class 永不出现，常驻布局像素级不变。 */
-.chat.chat-drawer-hidden {
-  display: none;
+  container: chat / inline-size;
 }
 .chat.chat-as-drawer {
   position: fixed;
   left: var(--rail-w);
   top: 0;
   bottom: 0;
-  width: min(var(--chat-w), calc(100vw - var(--rail-w) - 24px));
+  width: min(520px, calc(100vw - var(--rail-w) - 24px));
   z-index: 36;
   box-shadow: var(--shadow-panel);
   animation: chat-drawer-in 0.18s ease-out; /* prefers-reduced-motion 下被全局规则禁用 */
@@ -242,6 +305,18 @@ watch(
   min-height: 0;
   overflow-y: auto;
   padding: 18px 24px 8px;
+}
+.jump { position: relative; height: 0; display: flex; justify-content: center; }
+.jump button {
+  position: absolute; bottom: 8px; display: inline-flex; align-items: center; gap: 5px;
+  color: var(--ink-2); background: var(--bg-raise); border: 1px solid var(--line-2);
+  font-size: 12px; padding: 6px 12px; border-radius: var(--radius-pill); box-shadow: var(--shadow-panel);
+}
+.jump button:hover { color: var(--ink); border-color: var(--amber-border); }
+@container chat (max-width: 440px) {
+  .thread, .context-state, .chat-head { padding-inline: 14px; }
+  .chat-head, .right { gap: 5px; }
+  .chat-head .sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 }
 @keyframes pulse {
   0% {

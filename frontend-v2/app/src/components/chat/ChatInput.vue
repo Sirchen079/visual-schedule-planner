@@ -11,13 +11,15 @@ import AppIcon from '../AppIcon.vue'
 import { http } from '../../api/http'
 import { useResearchContext } from '../../stores/researchContext'
 
+const props = defineProps<{ modelName?: string; needsModel?: boolean }>()
+const emit = defineEmits<{ configure: [] }>()
 const run = useRunStore()
 const conv = useConversationStore()
 const research = useResearchContext()
 const useProject = ref(true)
 watch(() => research.project?.id, () => { useProject.value = true })
 
-const text = computed({ get: () => conv.draftText, set: value => { conv.draftText = value; conv.saveDraft() } })
+const text = computed({ get: () => conv.draftText, set: value => { conv.draftText = value; conv.saveDraft(true) } })
 const ownsRun = computed(() => run.conversationId === conv.activeId)
 const fileInput = ref<HTMLInputElement | null>(null)
 const ta = ref<HTMLTextAreaElement | null>(null)
@@ -63,9 +65,14 @@ function focusTa(): void {
 
 // run 活跃/远端 run 时仍可发送：本地活跃 run 走运行中插话（steering，下一次工具调用后当轮消化），
 // 远端 run 走 v1 排队（QueueBar 可见），sendMessage 内部自动分流
-const canSend = computed(
-  () => text.value.trim().length > 0 && !conv.sending && !conv.loading && !run.conflict && !conv.uploading && !conv.initializing,
-)
+const answering = computed(() => ownsRun.value && (run.phase === 'awaiting_approval' || run.phase === 'awaiting_input'))
+const canSend = computed(() => text.value.trim().length > 0 && !conv.sending && !conv.loading &&
+  !run.connecting && !answering.value && !run.conflict && !conv.uploading && !conv.initializing)
+const sendLabel = computed(() => {
+  if (run.phase === 'streaming' && ownsRun.value) return '补充到当前任务（Enter）'
+  if (run.isActive || conv.remoteRunId) return '加入待发队列（Enter）'
+  return props.needsModel ? '配置模型后发送，保留草稿' : '发送（Enter）'
+})
 
 const microtext = computed<string | null>(() => {
   if (conv.error) return conv.error
@@ -80,7 +87,8 @@ const microtext = computed<string | null>(() => {
   if (run.phase === 'awaiting_approval' && run.notice) return run.notice
   if (run.phase === 'awaiting_approval')
     return '审批待决 — 发送已暂停，批准或拒绝后知时将继续执行'
-  if (run.phase === 'streaming') return '知时正在执行这段任务…可随时停止；现在输入会插进当前任务，知时在下一次工具调用后就能看到'
+  if (run.phase === 'streaming') return '按 Enter 补充要求。若本轮来不及处理，会排到下一条。'
+  if (props.needsModel && text.value.trim()) return '尚未启用模型。打开配置会保留这段草稿。'
   if (run.phase === 'error' && run.error) return run.error.message
   // consumed 幂等等信息级提示在 done 后依然可见（低优先级，不遮错误）
   if (run.notice) return run.notice
@@ -94,6 +102,10 @@ const microTone = computed(() =>
 
 function send(): void {
   if (!canSend.value) return
+  if (props.needsModel && !run.isActive && !conv.remoteRunId) {
+    emit('configure')
+    return
+  }
   const message = text.value.trim()
   if (run.isActive || conv.remoteRunId) {
     // 插话/排队路径：不消费附件盘与一次性模式（计划/头脑风暴留待直发生效），草稿由入队方清理
@@ -226,10 +238,12 @@ function autogrow(e: Event): void {
         v-model="text"
         class="ta"
         rows="1"
-        :placeholder="run.isActive ? '知时正在执行…' : brainstormMode ? '想讨论什么？写下你的想法…' : '告诉知时要做什么…'"
+        aria-label="对话输入框"
+        :placeholder="answering ? '可以先写下下一条消息…' : run.isActive ? '补充要求…' : brainstormMode ? '想讨论什么？写下你的想法…' : '告诉知时要做什么…'"
         :disabled="conv.initializing"
         @keydown="onKeydown"
         @input="autogrow"
+        @blur="conv.flushWorkspace()"
         @paste="onPaste"
       />
       <div class="row">
@@ -261,10 +275,10 @@ function autogrow(e: Event): void {
           title="头脑风暴：逐轮问清想法和决策，再次点击退出"
           @click="toggleBrainstorm"
         >头脑风暴</button>
-        <span class="model-chip">
-          知时 Agent
-          <AppIcon name="chevron-down" :size="11" />
-        </span>
+        <button class="model-chip" :title="modelName ? '当前模型 ' + modelName + '，点击管理' : '打开 AI 模型配置'"
+          @click="emit('configure')"><span>{{ modelName || (needsModel ? '未启用' : 'AI 模型') }}</span>
+          <AppIcon name="settings" :size="12" />
+        </button>
         <!-- 进行中：停止（POST /ai/runs/{run_id}/cancel，幂等）；空闲：发送 -->
         <button
           v-if="run.isActive && ownsRun"
@@ -274,7 +288,8 @@ function autogrow(e: Event): void {
         >
           <AppIcon name="stop" :size="16" />
         </button>
-        <button v-else class="send" :disabled="!canSend" title="发送（Enter）" @click="send">
+        <button v-if="!(run.isActive && ownsRun) || (canSend && !answering)" class="send"
+          :disabled="!canSend" :title="sendLabel" :aria-label="sendLabel" @click="send">
           <AppIcon name="send" :size="16" />
         </button>
       </div>
@@ -413,6 +428,8 @@ function autogrow(e: Event): void {
   background: var(--amber-wash);
 }
 .model-chip {
+  min-width: 0;
+  max-width: 145px;
   margin-left: 6px;
   font-size: 12px;
   color: var(--ink-2);
@@ -424,6 +441,17 @@ function autogrow(e: Event): void {
   gap: 5px;
   background: var(--bg-sink);
   user-select: none;
+}
+.model-chip span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.model-chip svg { flex: none; }
+.model-chip:hover { color: var(--ink); border-color: var(--amber-border); }
+.send.stop + .send { margin-left: 2px; }
+@container chat (max-width: 450px) {
+  .inputzone { padding: 10px 12px 12px; }
+  .plan-toggle, .model-chip { margin-left: 0; padding-inline: 8px; }
+  .inputbox { padding-inline: 9px; }
+  .model-chip { max-width: 84px; }
+  .row:has(.stop + .send) .model-chip span { display: none; }
 }
 .send {
   margin-left: auto;
@@ -463,7 +491,7 @@ function autogrow(e: Event): void {
   gap: 8px;
 }
 .microtext[data-tone='info'] {
-  color: var(--terra-soft);
+  color: var(--ink-2);
 }
 .microtext[data-tone='warn'] {
   color: var(--terra-soft);

@@ -7,42 +7,64 @@ import { computed, onUnmounted, reactive, ref, watch } from 'vue'
 import { useScheduleStore } from '../../stores/schedule'
 import ReminderFields from './ReminderFields.vue'
 import DetailDialog from './DetailDialog.vue'
-import { renderMarkdown } from '../../utils/md'
-import { getEvent, updateEvent, type EventDetail } from '../../api/schedule'
+import MarkdownContent from '../LazyMarkdown'
+import { createEvent, deleteEvent, getEvent, updateEvent, type EventDetail, type EventSlot } from '../../api/schedule'
 import { registerEscLayer } from '../../composables/hotkeyPorts'
 import { categoryLabel, repeatRuleText } from '../../utils/recurrence'
 import { parseIsoDate } from '../../utils/date'
 
 const props = defineProps<{
   eventId: number | null
+  newSlot?: EventSlot | null
   occurrenceDate?: string | null
   /** 点击处的 expand occurrence 携带的 repeat_note（详情端点不透出该字段时的消费通路） */
   repeatNoteHint?: string | null
 }>()
-const emit = defineEmits<{ (e: 'close'): void; (e: 'saved', event: EventDetail): void }>()
+const emit = defineEmits<{ close: []; saved: [event: EventDetail]; created: [event: EventDetail] }>()
 
 const schedule = useScheduleStore()
 const detail = ref<EventDetail | null>(null)
-const form = reactive({ title:'', date:'', start_time:'', end_time:'', location:'', category:'general', notes:'', reminder_time:'' })
+const creating = computed(() => !!props.newSlot && props.eventId === null)
+const confirmingDelete = ref(false)
+const deleteError = ref('')
+const emptyForm = { title:'', date:'', start_time:'', end_time:'', location:'', category:'general', notes:'', reminder_time:'' }
+const form = reactive({ ...emptyForm })
 const editError = ref(''), editNotice = ref('')
 function fillForm(event: EventDetail): void {
   Object.assign(form, { title:event.title, date:event.date, start_time:event.start_time ?? '', end_time:event.end_time ?? '',
     location:event.location, category:event.category, notes:event.notes, reminder_time:event.reminder_time ?? '' })
 }
 async function saveEvent(): Promise<void> {
-  if (!detail.value || saving.value) return
+  if ((!detail.value && !creating.value) || saving.value) return
   editError.value = ''; editNotice.value = ''
   if (!form.title.trim()) { editError.value = '请填写行程名称。'; return }
   if (!form.date) { editError.value = '请选择日期。'; return }
   if (form.start_time && form.end_time && form.end_time <= form.start_time &&
-      (form.start_time !== detail.value.start_time || form.end_time !== detail.value.end_time)) {
+      (form.start_time !== detail.value?.start_time || form.end_time !== detail.value?.end_time)) {
     editError.value = '结束时间应晚于开始时间。'; return
   }
-  if (!form.start_time && detail.value.remind_offsets?.length && !form.reminder_time) {
+  if (!form.start_time && form.end_time && (creating.value || form.end_time !== detail.value?.end_time)) {
+    editError.value = '请填写开始时间，或清空结束时间设为全天。'; return
+  }
+  if (!form.start_time && detail.value?.remind_offsets?.length && !form.reminder_time) {
     editError.value = '此行程已开启提醒。改为全天时，请填写下方的提醒时间。'; return
   }
-  const original = detail.value, id = original.id, revision = seq
   const values = { ...form, title:form.title.trim(), start_time:form.start_time || null, end_time:form.end_time || null, reminder_time:form.reminder_time || null }
+  const revision = seq
+  if (creating.value) {
+    saving.value = true
+    try {
+      const created = await createEvent({ ...values, remind_offsets: reminderOffsets.value,
+        reminder_time: !form.start_time && reminderOffsets.value.length ? reminderTime.value : null })
+      void schedule.refreshAll()
+      if (revision === seq) emit('created', created)
+    } catch (e) {
+      if (revision === seq) editError.value = e instanceof Error ? e.message : '日程未保存，请重试。'
+    } finally { if (revision === seq) saving.value = false }
+    return
+  }
+  const original = detail.value!
+  const id = original.id
   const patch: Parameters<typeof updateEvent>[1] = {}
   for (const key of Object.keys(values) as Array<keyof typeof values>) {
     if (values[key] !== original[key]) (patch as Record<string, unknown>)[key] = values[key]
@@ -59,6 +81,20 @@ async function saveEvent(): Promise<void> {
     emit('saved', updated)
   } catch (e) { if (revision === seq) editError.value = e instanceof Error ? e.message : '保存失败，修改内容仍保留。' }
   finally { if (revision === seq) saving.value = false }
+}
+
+async function removeEvent() {
+  if (!detail.value || saving.value || !confirmingDelete.value) return
+  const revision = seq
+  saving.value = true
+  deleteError.value = ''
+  try {
+    await deleteEvent(detail.value.id)
+    void schedule.refreshAll()
+    if (revision === seq) emit('close')
+  } catch (e) {
+    if (revision === seq) deleteError.value = e instanceof Error ? e.message : '日程删除失败'
+  } finally { if (revision === seq) saving.value = false }
 }
 
 const loading = ref(false)
@@ -118,13 +154,20 @@ async function load(): Promise<void> {
 let deregEsc: (() => void) | null = null
 
 watch(
-  () => props.eventId,
-  (id) => {
+  [() => props.eventId, () => props.newSlot],
+  ([id, slot]) => {
     seq++; saving.value = false; reminderError.value = ''; reminderNotice.value = ''
+    confirmingDelete.value = false; deleteError.value = ''
     if (id === null) {
       detail.value = null
       error.value = null
       loading.value = false
+      if (slot) {
+        Object.assign(form, emptyForm, { date: slot.date, start_time: slot.start_time ?? '', end_time: slot.end_time ?? '' })
+        editError.value = editNotice.value = ''
+        reminderOffsets.value = []
+        reminderTime.value = null
+      }
       deregEsc?.()
       deregEsc = null
       return
@@ -142,7 +185,7 @@ onUnmounted(() => {
 
 const dateLabel = computed(() => {
   const original = detail.value
-  const d = original ? { ...original, date: props.occurrenceDate || original.date } : null
+  const d = original ? { ...original, date: original.recur_rrule && props.occurrenceDate || original.date } : null
   if (!d?.date) return '—'
   const wd = `星期${'日一二三四五六'[parseIsoDate(d.date).getDay()]}`
   const [y, m, day] = d.date.split('-')
@@ -159,7 +202,7 @@ const isRecurring = computed(
 </script>
 
 <template>
-  <DetailDialog :open="eventId !== null" label="事件详情" @close="emit('close')">
+  <DetailDialog :open="eventId !== null || creating" :label="creating ? '新建日程' : '事件详情'" @close="emit('close')">
         <!-- 加载状态提示 -->
         <div v-if="loading" class="state loading">
           <span class="state-mark">…</span>
@@ -174,7 +217,8 @@ const isRecurring = computed(
           </div>
         </div>
 
-        <template v-else-if="detail">
+        <template v-else-if="detail || creating">
+          <template v-if="detail">
           <h3 class="title">{{ detail.title }}</h3>
 
           <dl class="event-overview">
@@ -183,33 +227,45 @@ const isRecurring = computed(
             <template v-if="detail.location"><dt>地点</dt><dd>{{ detail.location }}</dd></template>
             <template v-if="isRecurring"><dt>重复</dt><dd>{{ recurText }}</dd></template>
           </dl>
-          <section v-if="detail.notes" class="event-notes"><h4>详细说明</h4><div v-html="renderMarkdown(detail.notes)" /></section>
-          <details class="detail-section"><summary>编辑日程</summary>
+          <section v-if="detail.notes" class="event-notes"><h4>详细说明</h4><MarkdownContent :content="detail.notes" /></section>
+          </template>
+          <details :class="creating ? 'new-event' : 'detail-section'" :open="creating">
+          <summary v-if="!creating">编辑日程</summary>
+          <summary v-else hidden>填写日程</summary>
           <form class="event-editor" @submit.prevent="saveEvent">
             <fieldset :disabled="saving">
-              <label>行程名称<input id="event-edit-title" v-model="form.title" required maxlength="200" /></label>
+              <label class="event-name">行程名称<input id="event-edit-title" :data-initial-focus="creating ? '' : null" v-model="form.title" required maxlength="200" placeholder="例如，项目周会" /></label>
               <p v-if="isRecurring" class="edit-scope">这是重复行程，以下修改应用于整个系列。当前查看：{{ dateLabel }}。</p>
               <label>{{ isRecurring ? '系列开始日期' : '日期' }}<input id="event-edit-date" v-model="form.date" type="date" required /></label>
               <div class="edit-times">
                 <label>开始时间<input id="event-edit-start" v-model="form.start_time" type="time" /></label>
                 <label>结束时间<input id="event-edit-end" v-model="form.end_time" type="time" /></label>
               </div>
-              <p class="edit-hint">留空开始和结束时间表示全天；也可只设置开始时间。</p>
-              <label v-if="!form.start_time && detail.remind_offsets?.length">全天日程的提醒时间<input id="event-edit-reminder-time" v-model="form.reminder_time" type="time" /><span class="edit-hint">原有提醒将按这个时刻计算。</span></label>
+              <p class="edit-hint">时间都留空表示全天，也可只填写开始时间。</p>
+              <label v-if="!form.start_time && detail?.remind_offsets?.length">全天日程的提醒时间<input id="event-edit-reminder-time" v-model="form.reminder_time" type="time" /><span class="edit-hint">原有提醒将按这个时刻计算。</span></label>
               <label>地点<input id="event-edit-location" v-model="form.location" maxlength="500" placeholder="可选" /></label>
               <label>类别<select id="event-edit-category" v-model="form.category">
                 <option v-if="!['general','course','meeting','exam','work','personal'].includes(form.category)" :value="form.category">{{ categoryLabel(form.category) }}</option>
                 <option value="general">日常行程</option><option value="course">课程</option><option value="meeting">会议</option><option value="exam">考试</option><option value="work">工作</option><option value="personal">个人</option>
               </select></label>
-              <label>备注<textarea id="event-edit-notes" v-model="form.notes" rows="3" /></label>
-              <p class="edit-hint">重复：{{ recurText }}</p>
+              <label class="event-notes-field">备注<textarea id="event-edit-notes" v-model="form.notes" :rows="creating ? 2 : 3" /></label>
+              <p v-if="!creating" class="edit-hint">重复规则 · {{ recurText }}</p>
+            </fieldset>
+            <details v-if="creating" class="reminder-editor detail-section">
+              <summary>提醒设置 <span>{{ reminderOffsets.length ? '已选 ' + reminderOffsets.length + ' 项' : '可选' }}</span></summary>
+              <ReminderFields v-model:offsets="reminderOffsets" v-model:reminder-time="reminderTime" :start-time="form.start_time" :disabled="saving" />
+            </details>
               <p v-if="editError" class="reminder-status" role="alert">{{ editError }}</p>
               <p v-if="editNotice" class="reminder-status" role="status">{{ editNotice }}</p>
-              <div class="event-edit-actions"><button id="event-edit-save" class="btn-retry" :disabled="saving">{{ saving ? '保存中…' : isRecurring ? '保存整个系列' : '保存修改' }}</button><button type="button" class="btn-dismiss" :disabled="saving" @click="fillForm(detail); editError = ''; editNotice = ''">撤销未保存修改</button></div>
-            </fieldset>
+            <div class="event-edit-actions">
+              <button id="event-edit-save" class="btn-retry" :disabled="saving || !form.title.trim()">{{ saving ? '保存中…' : creating ? '创建日程' : isRecurring ? '保存整个系列' : '保存修改' }}</button>
+              <button v-if="detail" type="button" class="btn-dismiss" :disabled="saving" @click="fillForm(detail); editError = ''; editNotice = ''">撤销未保存修改</button>
+              <button v-else type="button" class="btn-dismiss" :disabled="saving" @click="emit('close')">取消</button>
+            </div>
           </form>
 
           </details>
+          <template v-if="detail">
           <details class="detail-section"><summary>提醒设置 <span>{{ detail.remind_offsets?.length ? '已开启' : '未开启' }}</span></summary>
           <form class="reminder-editor" @submit.prevent="saveReminders">
             <ReminderFields v-model:offsets="reminderOffsets" v-model:reminder-time="reminderTime" :start-time="detail.start_time" :disabled="saving" />
@@ -219,10 +275,16 @@ const isRecurring = computed(
             <button id="event-reminder-save" class="btn-retry" :disabled="saving">{{ saving ? '保存中…' : '保存提醒' }}</button>
           </form>
           </details>
-          <div class="foot">
-            <span class="mono">事件 #{{ detail.id }}</span>
-
+          <div class="delete-row">
+            <template v-if="confirmingDelete">
+              <p>{{ isRecurring ? '将永久删除整个重复系列及它的提醒。' : '将永久删除这条日程及它的提醒。' }}无法从回收站恢复。</p>
+              <button class="btn-dismiss" :disabled="saving" @click="confirmingDelete = false">取消</button>
+              <button class="btn-dismiss danger" :disabled="saving" @click="removeEvent">{{ isRecurring ? '确认删除整个系列' : '确认删除' }}</button>
+            </template>
+            <button v-else class="btn-dismiss danger" :disabled="saving" @click="confirmingDelete = true">{{ isRecurring ? '删除整个系列' : '删除日程' }}</button>
+            <p v-if="deleteError" role="alert">{{ deleteError }}</p>
           </div>
+          </template>
         </template>
   </DetailDialog>
 </template>
@@ -245,9 +307,24 @@ const isRecurring = computed(
 .event-editor input:focus,.event-editor select:focus,.event-editor textarea:focus { outline:2px solid var(--paper-accent); outline-offset:1px; }
 .event-editor fieldset:disabled { opacity:.7; }
 .edit-times { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:10px; }
+@media (min-width: 550px) {
+  .new-event .event-editor > fieldset { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 10px 12px; }
+  .new-event .event-name, .new-event .edit-hint, .new-event .event-notes-field { grid-column: 1 / -1; }
+  .new-event .edit-times { grid-column: 2; grid-row: 2; }
+  .new-event .edit-hint { margin-top: -4px; }
+}
+.new-event .reminder-editor { padding-top: 12px; margin-top: 12px; }
+.new-event .reminder-editor summary { margin-bottom: 4px; }
+.new-event textarea { resize: vertical; }
+.new-event .event-edit-actions { position: sticky; bottom: 0; padding-block: 8px; background: var(--paper-bg); }
 .edit-hint,.edit-scope { margin:0; font-size:12px; line-height:1.6; color:var(--paper-ink-3); }
 .edit-scope { color:var(--paper-accent-text); padding:8px; background:var(--paper-note); border:1px solid var(--paper-line); border-radius:7px; }
-.event-edit-actions { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+.event-edit-actions, .delete-row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-top:12px; }
+.delete-row { border-top:1px solid var(--paper-line); padding-top:16px; justify-content:flex-end; font-size:13px; }
+.delete-row p { width:100%; }
+.delete-row .danger { color:var(--paper-accent-text); }
+.event-edit-actions button { min-height:34px; border-radius:7px; }
+.btn-retry:disabled { opacity:.6; cursor:default; }
 
 .reminder-editor {
   margin-top:10px; border-top:1px solid var(--paper-line);
@@ -301,14 +378,6 @@ const isRecurring = computed(
   border-color: var(--paper-accent);
 }
 
-.kicker {
-  font-family: var(--mono);
-  font-size: 11px;
-  letter-spacing: 0.18em;
-  text-transform: uppercase;
-  color: var(--paper-accent-text);
-  margin-bottom: 6px;
-}
 .title {
   font-family: var(--serif-paper);
   font-size: 19px;
@@ -319,71 +388,4 @@ const isRecurring = computed(
   border-bottom: 1px solid var(--paper-line);
 }
 
-.rows {
-  display: flex;
-  flex-direction: column;
-}
-.row {
-  display: flex;
-  gap: 12px;
-  padding: 6px 0;
-  border-bottom: 1px dashed var(--paper-line);
-  font-size: 13px;
-  line-height: 1.5;
-}
-.row:last-child {
-  border-bottom: none;
-}
-.row dt {
-  flex: none;
-  width: 34px;
-  font-size: 11.5px;
-  letter-spacing: 0.14em;
-  color: var(--paper-ink-3);
-  padding-top: 2px;
-}
-.row dd {
-  margin: 0;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-.row .strong {
-  font-weight: 600;
-  color: var(--paper-ink);
-}
-.mono {
-  font-family: var(--mono);
-  font-size: 12px;
-  color: var(--paper-ink-3);
-  letter-spacing: 0.02em;
-}
-.mono.dim {
-  color: var(--paper-ink-3);
-  opacity: 0.75;
-}
-.rule {
-  color: var(--paper-accent-text);
-  font-weight: 600;
-}
-.row[data-recur] .rule {
-  border-bottom: 1px dashed var(--paper-accent);
-}
-.anchor {
-  margin-top: 1px;
-}
-.notes-row dd {
-  color: var(--paper-ink-2);
-}
-
-.foot {
-  margin-top: 12px;
-  padding-top: 8px;
-  border-top: 1px solid var(--paper-line);
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-}
 </style>

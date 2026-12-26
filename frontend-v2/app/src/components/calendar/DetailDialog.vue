@@ -17,7 +17,10 @@ function trapFocus(event: KeyboardEvent) {
 }
 watch(() => props.open, async open => {
   await nextTick()
-  if (open && props.open && !dialog.value?.open) dialog.value?.showModal()
+  if (open && props.open && !dialog.value?.open) {
+    dialog.value?.showModal()
+    dialog.value?.querySelector<HTMLElement>('[data-initial-focus]')?.focus()
+  }
   else if (!props.open) dialog.value?.close()
 }, { immediate: true })
 onBeforeUnmount(() => dialog.value?.close())

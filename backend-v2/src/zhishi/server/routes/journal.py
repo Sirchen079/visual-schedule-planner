@@ -1,9 +1,9 @@
 from datetime import date, datetime
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from zhishi.domain.journal import service
-from zhishi.domain.journal.schemas import JournalUpsert
+from zhishi.domain.journal.schemas import JournalDraftInput, JournalUpsert
 from zhishi.server.deps import get_db
 
 router = APIRouter(prefix="/api/journal", tags=["journal"])
@@ -18,6 +18,25 @@ class JournalEntryOut(BaseModel):
     mood: str | None = None
     created_at: datetime
     updated_at: datetime
+
+
+class JournalDraftOut(JournalDraftInput):
+    date: date
+
+
+@router.get("/drafts", response_model=list[JournalDraftOut])
+def list_drafts(db: Session = Depends(get_db)):
+    return service.list_drafts(db)
+
+
+@router.put("/drafts/{day}", status_code=204)
+def put_draft(day: date, payload: JournalDraftInput, db: Session = Depends(get_db)) -> None:
+    service.put_draft(db, day, payload)
+
+
+@router.delete("/drafts/{day}", status_code=204)
+def delete_draft(day: date, db: Session = Depends(get_db)) -> None:
+    service.delete_draft(db, day)
 
 
 @router.get("/today", response_model=JournalEntryOut | None)
@@ -37,12 +56,17 @@ def get_entry(day: date, db: Session = Depends(get_db)):
 
 @router.put("/{day}", response_model=JournalEntryOut)
 def upsert_entry(day: date, payload: JournalUpsert, db: Session = Depends(get_db)):
-    e = service.upsert(db, day, content=payload.content, mood=payload.mood)
+    from_editor = 'expected_updated_at' in payload.model_fields_set
+    if from_editor and not service.matches_version(db, day, payload.expected_updated_at):
+        raise HTTPException(409, '日记已变更，请核对最新内容后再保存。')
+    e = service.upsert(db, day, content=payload.content, mood=payload.mood, from_editor=from_editor)
     return _entry_dict(e)
 
 
 @router.delete("/{day}", status_code=204)
-def delete_entry(day: date, db: Session = Depends(get_db)) -> None:
+def delete_entry(day: date, expected_updated_at: datetime | None = None, db: Session = Depends(get_db)) -> None:
+    if expected_updated_at and not service.matches_version(db, day, expected_updated_at):
+        raise HTTPException(409, '日记已变更，请核对最新内容后再删除。')
     service.delete_entry(db, day)
 
 

@@ -1,5 +1,5 @@
 import type { EventOccurrence } from '../api/schedule'
-import { AXIS_END_MIN, AXIS_START_MIN, minutesToHm, OPEN_END_MARKER_MINUTES } from './date'
+import { AXIS_END_MIN, AXIS_MINUTES, AXIS_START_MIN, minutesToHm, OPEN_END_MARKER_MINUTES } from './date'
 
 const HM_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/
 
@@ -70,35 +70,44 @@ export function subtaskSummary(item: Pick<EventOccurrence, 'subtasks'>): string 
   return (item.subtasks ?? []).map(s => `${s.done ? '✓' : '○'} ${s.title}`).join('；')
 }
 
-/** 同一天重叠的安排并排显示，防止任务块遮住日程块；仅开始标注按其标注时长参与占道。 */
-export function occurrenceLanes(items: EventOccurrence[]): Record<string, Record<string, string>> {
+/**
+ * 只为显示扩展短日程，按实际占用的屏幕区间排栏。临近轴末时向上收进边界。
+ * 时间文案、冲突检测和编辑仍取原始起止时间。
+ */
+export function occurrenceLanes(items: EventOccurrence[], axisHeight = 0, minPixels = 24) {
   const styles: Record<string, Record<string, string>> = {}
-  const days = new Map<string, Array<{ item: EventOccurrence; interval: AxisInterval }>>()
+  const minDuration = axisHeight > 0 ? Math.min(AXIS_MINUTES, minPixels * AXIS_MINUTES / axisHeight) : 0
+  type Block = { item: EventOccurrence; start: number; end: number }
+  const days = new Map<string, Block[]>()
   for (const item of items) {
     const interval = axisInterval(item)
     if (!interval) continue
+    const start = Math.min(toMinute(interval.start), AXIS_END_MIN - minDuration)
+    const end = Math.max(toMinute(interval.end), start + minDuration)
     const day = days.get(item.date) ?? []
-    day.push({ item, interval })
+    day.push({ item, start, end })
     days.set(item.date, day)
   }
   for (const day of days.values()) {
-    day.sort((a, b) => a.interval.start.localeCompare(b.interval.start)
-      || a.interval.end.localeCompare(b.interval.end))
-    let group: Array<{ item: EventOccurrence; lane: number }> = []
-    let ends: string[] = []
+    day.sort((a, b) => a.start - b.start || a.end - b.end || a.item.start_time!.localeCompare(b.item.start_time!))
+    let group: Array<Block & { lane: number }> = []
+    let ends: number[] = []
     const flush = () => {
-      for (const { item, lane } of group) styles[occurrenceKey(item)] = {
-        left: `calc(${100 * lane / ends.length}% + 4px)`,
-        width: `calc(${100 / ends.length}% - 8px)`, right: 'auto',
+      const gap = ends.length > 1 ? 2 : 4
+      for (const { item, lane, start, end } of group) styles[occurrenceKey(item)] = {
+        top: `${100 * (start - AXIS_START_MIN) / AXIS_MINUTES}%`,
+        height: `${100 * (end - start) / AXIS_MINUTES}%`,
+        left: `calc(${100 * lane / ends.length}% + ${gap}px)`,
+        width: `calc(${100 / ends.length}% - ${gap * 2}px)`, right: 'auto',
       }
       group = []; ends = []
     }
-    for (const { item, interval } of day) {
-      if (ends.length && ends.every(end => end <= interval.start)) flush()
-      let lane = ends.findIndex(end => end <= interval.start)
+    for (const block of day) {
+      if (ends.length && ends.every(end => end <= block.start)) flush()
+      let lane = ends.findIndex(end => end <= block.start)
       if (lane < 0) lane = ends.length
-      ends[lane] = interval.end
-      group.push({ item, lane })
+      ends[lane] = block.end
+      group.push({ ...block, lane })
     }
     flush()
   }

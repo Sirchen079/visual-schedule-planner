@@ -38,7 +38,7 @@ const stateLabel = computed(() => ({ pending: '需要你的回答', answered: '�
 </script>
 
 <template>
-  <section class="question-card" :aria-label="stateLabel">
+  <section class="question-card" :data-pending="editable || undefined" :aria-label="stateLabel">
     <div class="question-head"><strong>{{ stateLabel }}</strong><span>信息与选择</span></div>
     <form v-if="editable" @submit.prevent="run.answerQuestion(request.id, answers)">
       <fieldset v-for="question in request.questions" :key="question.id" :disabled="busy">
@@ -50,7 +50,7 @@ const stateLabel = computed(() => ({ pending: '需要你的回答', answered: '�
           <span><strong>{{ option.label }}</strong><small v-if="option.description">{{ option.description }}</small></span>
         </label>
         <label class="free-answer">{{ question.options.length ? '补充说明，或直接输入你的答案' : '你的回答' }}
-          <textarea v-model="answers[question.id].text" rows="2" maxlength="4000" @input="persist" />
+          <textarea v-model="answers[question.id].text" rows="2" maxlength="4000" @input="persist" @blur="conv.flushWorkspace()" />
         </label>
       </fieldset>
       <footer><button type="button" :disabled="busy" @click="run.answerQuestion(request.id, {}, true)">跳过这组问题</button>

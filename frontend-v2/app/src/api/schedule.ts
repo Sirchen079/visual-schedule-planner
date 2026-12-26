@@ -44,6 +44,12 @@ export type DayItem = schemas['DayItemOut']
 
 /** 事件详情类型。repeat_note 提供重复规则说明，文本字段以空字符串表示未填写。 */
 export type EventDetail = schemas['EventDetailOut']
+export type NewEvent = schemas['EventCreate']
+export type EventSlot = Pick<NewEvent, 'date' | 'start_time' | 'end_time'>
+
+export function createEvent(input: NewEvent): Promise<EventDetail> {
+  return http.post('/api/schedule/events', input)
+}
 
 export function expandEvents(start: string, end: string): Promise<EventOccurrence[]> {
   return http.get<EventOccurrence[]>('/api/schedule/events/expand', { start, end })

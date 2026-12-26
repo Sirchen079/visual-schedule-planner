@@ -16,7 +16,9 @@ import { useHelpStore } from '../stores/help'
  * - AI 写操作后自动刷新授权与 MCP 清单（授权可能由 run 中的「始终允许」新增）。
  */
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
+import AppUpdate from '../components/shell/AppUpdate.vue'
+import DiagnosticExport from '../components/settings/DiagnosticExport.vue'
 import DesktopPreferences from '../components/settings/DesktopPreferences.vue'
 import MemorySettings from '../components/settings/MemorySettings.vue'
 import ModelCapabilities from '../components/settings/ModelCapabilities.vue'
@@ -43,14 +45,25 @@ const settings = useSettingsStore()
 const help = useHelpStore()
 const run = useRunStore()
 const route = useRoute()
+const router = useRouter()
 const sections = [
-  ['desktop', '悬浮窗与通知'], ['diagnostics', '诊断日志'], ['assistant', '外观与 AI 助手'], ['memory', '长期记忆'], ['automation', '自动跟进'],
-  ['configs', 'AI 模型'], ['network', '联网与视觉'], ['ocr', '扫描件 OCR'], ['skills', '技能'], ['mcp', '外部工具'], ['grants', '授权'],
+  ['desktop', '悬浮窗与通知'], ['assistant', '外观与 AI 助手'], ['automation', '自动跟进'],
+  ['configs', 'AI 模型'], ['network', '联网与视觉'], ['ocr', '扫描件 OCR'], ['memory', '长期记忆'],
+  ['skills', '技能'], ['mcp', '外部工具'], ['grants', '授权'], ['diagnostics', '诊断日志'],
 ] as const
+
+const active = computed(() => sections.find(([id]) => id === route.query.section)?.[0] ?? 'desktop')
+const scrollArea = ref<HTMLElement>()
 function jump(section: string) {
-  if (sections.some(([id]) => id === section)) document.getElementById(`settings-${section}`)?.scrollIntoView({ block: 'start', behavior: 'smooth' })
+  if (active.value === section) {
+    if (scrollArea.value) scrollArea.value.scrollTop = 0
+    return
+  }
+  void router.replace({ path: '/settings', query: { section } })
 }
-watch(() => route.query.section, async value => { await nextTick(); if (typeof value === 'string') jump(value) })
+watch(active, () => {
+  if (scrollArea.value) scrollArea.value.scrollTop = 0
+}, { flush: 'post' })
 const automationOptions = [
   { key: 'feature_followup_enabled', title: '学习与研究持续跟进', description: '检查学习进度，发现计划落后或需要调整时通知你。默认开启。' },
   { key: 'feature_autopilot_enabled', title: '秘书自动安排', description: '每天 08:00 后为临近截止的未排期任务安排日期，必要时拆分大任务；学习计划的自动调整仍遵守已有授权。默认关闭。' },
@@ -358,14 +371,21 @@ function resetConfigFields(c: AiConfigInfo | null): void {
   configFormError.value = null
   catalog.clear()
 }
+const configNameInput = ref<HTMLInputElement>()
+function showConfigForm() {
+  configFormOpen.value = true
+  void nextTick(() => {
+    if (scrollArea.value) scrollArea.value.scrollTop = 0
+    configNameInput.value?.focus({ preventScroll: true })
+  })
+}
 function openConfigCreate(): void {
   resetConfigFields(null)
-  configFormOpen.value = true
+  showConfigForm()
 }
 function openConfigEdit(c: AiConfigInfo): void {
   resetConfigFields(c)
-  configFormOpen.value = true
-  void nextTick(() => document.getElementById('settings-configs')?.scrollIntoView({ block: 'start', behavior: 'smooth' }))
+  showConfigForm()
 }
 function closeConfigForm(): void {
   configFormOpen.value = false
@@ -521,7 +541,6 @@ onMounted(() => {
   // 主题在 main.ts 挂载前已引导（并可能刚被 reconcileTheme 调和），回读当前生效值点亮分段按钮
   theme.value = currentTheme()
   settings.loadAll()
-  void nextTick(() => { if (typeof route.query.section === 'string') jump(route.query.section) })
 })
 watch(() => settings.settings, s => { if (s && !hoursDirty.value) syncHoursFromStore() }, { immediate: true })
 
@@ -546,21 +565,30 @@ const AUTONOMY_TIERS: Autonomy[] = ['standard', 'careful']
       <button class="reload" @click="settings.loadAll()">刷新</button>
     </Teleport>
 
-    <header class="stv-head">
-      <span class="stv-caption">设置</span>
-      <span class="stv-note">悬浮窗、通知、外观和 AI 功能都在这里。点击分类可快速找到。</span>
-    </header>
-    <aside class="help-start"><div><strong>不会操作？从这里开始</strong><p>按步骤学会记待办，或查看 AI 接入教程。教程已内置，断网也能阅读。</p></div><div class="help-start-actions"><button @click="help.openGuide()">使用教程</button><button @click="help.startTour()">新手指引</button></div></aside>
-    <aside class="project-support"><div><strong>一起让知时更好用</strong><p>欢迎在 GitHub 提建议、反馈问题，或用一个 Star 支持项目。</p></div><ProjectLink prominent /></aside>
     <nav class="settings-nav" aria-label="设置分类">
-      <button v-for="[id, label] in sections" :key="id" @click="jump(id)">{{ label }}</button>
+      <button v-for="[id, label] in sections" :key="id" :aria-current="active === id ? 'page' : undefined"
+        :aria-controls="'settings-' + id" @click="jump(id)">{{ label }}</button>
     </nav>
 
-    <p v-if="settings.actionError" class="stv-error" role="alert">{{ settings.actionError }}</p>
-
+    <div ref="scrollArea" class="settings-content">
     <div class="panels">
-      <DesktopPreferences />
-      <section id="settings-automation" class="panel wide">
+      <p v-if="settings.actionError" class="stv-error" role="alert">{{ settings.actionError }}</p>
+      <template v-if="active === 'desktop'">
+        <DesktopPreferences />
+        <AppUpdate inline />
+        <aside class="help-start">
+          <strong>使用帮助</strong>
+          <div class="help-start-actions">
+            <button @click="help.openGuide()">使用教程</button>
+            <button @click="help.startTour()">新手指引</button>
+          </div>
+        </aside>
+        <aside class="project-support">
+          <p>在 GitHub 反馈问题、提出建议或支持知时。</p><ProjectLink prominent />
+        </aside>
+      </template>
+      <DiagnosticExport v-show="active === 'diagnostics'" />
+      <section v-show="active === 'automation'" id="settings-automation" class="panel">
         <header class="p-head"><span class="p-title">自动跟进与安排</span></header>
         <p class="f-hint">在知时运行时生效；关闭主窗口并留在托盘即可继续，退出程序后暂停。</p>
         <div v-for="option in automationOptions" :key="option.key" class="auto-row">
@@ -569,7 +597,7 @@ const AUTONOMY_TIERS: Autonomy[] = ['standard', 'careful']
         </div>
       </section>
       <!-- AI 助手 -->
-      <section id="settings-assistant" class="panel">
+      <section v-show="active === 'assistant'" id="settings-assistant" class="panel">
         <header class="p-head">
           <span class="p-title">外观与 AI 助手</span>
         </header>
@@ -632,10 +660,10 @@ const AUTONOMY_TIERS: Autonomy[] = ['standard', 'careful']
       </section>
 
       <!-- 长期记忆 -->
-      <MemorySettings />
+      <MemorySettings v-show="active === 'memory'" />
 
       <!-- 永久授权 -->
-      <section id="settings-grants" class="panel">
+      <section v-show="active === 'grants'" id="settings-grants" class="panel">
         <header class="p-head">
           <span class="p-title">永久授权</span>
           <span v-if="settings.grants" class="p-count">{{ settings.grants.length }} 项</span>
@@ -670,7 +698,7 @@ const AUTONOMY_TIERS: Autonomy[] = ['standard', 'careful']
       </section>
 
       <!-- MCP 服务器（可管理） -->
-      <section id="settings-mcp" class="panel wide">
+      <section v-show="active === 'mcp'" id="settings-mcp" class="panel">
         <header class="p-head">
           <span class="p-title">MCP 服务器</span>
           <span class="p-side">
@@ -839,15 +867,15 @@ const AUTONOMY_TIERS: Autonomy[] = ['standard', 'careful']
         </span>
       </section>
 
-      <section id="settings-network" class="panel wide">
+      <section v-show="active === 'network'" id="settings-network" class="panel">
         <NetworkPreferences />
       </section>
 
       <!-- 扫描件 OCR（资料库扫描页 PDF 的识别模型） -->
-      <OcrSettings />
+      <OcrSettings v-show="active === 'ocr'" />
 
       <!-- AI 配置 -->
-      <section id="settings-configs" class="panel wide">
+      <section v-show="active === 'configs'" id="settings-configs" class="panel">
         <header class="p-head">
           <span class="p-title">AI 模型配置</span>
           <button class="api-guide-button" @click="help.openGuide('api')">API 接入教程</button>
@@ -866,7 +894,7 @@ const AUTONOMY_TIERS: Autonomy[] = ['standard', 'careful']
           empty-title="未配置模型"
           @retry="settings.loadConfigs()"
         >
-          添加模型配置并启用；报表生成与 AI 对话都用启用中的这个模型。
+          点击右上角的“添加配置”，保存后启用模型，即可对话和生成报告。
         </DomainState>
 
         <form v-if="configFormOpen" class="inline-form" @submit.prevent="submitConfigForm">
@@ -875,7 +903,7 @@ const AUTONOMY_TIERS: Autonomy[] = ['standard', 'careful']
           <p v-if="configFormError" class="form-error" role="alert">{{ configFormError }}</p>
           <div class="form-row">
             <span class="f-label">名称</span>
-            <input v-model="configName" aria-label="配置名称" class="t-input grow" placeholder="例如：日常助手" />
+            <input ref="configNameInput" v-model="configName" aria-label="配置名称" class="t-input grow" placeholder="例如：日常助手" />
           </div>
           <div class="form-row">
             <span class="f-label">接口格式</span>
@@ -961,7 +989,7 @@ const AUTONOMY_TIERS: Autonomy[] = ['standard', 'careful']
       </section>
 
       <!-- 技能管理 -->
-      <section id="settings-skills" class="panel wide">
+      <section v-show="active === 'skills'" id="settings-skills" class="panel">
         <header class="p-head">
           <span class="p-title">技能管理</span>
           <span class="p-side">
@@ -1068,26 +1096,35 @@ const AUTONOMY_TIERS: Autonomy[] = ['standard', 'careful']
         </span>
       </section>
     </div>
+    </div>
   </section>
 </template>
 
 <style scoped>
 .cache-settings { margin-top:12px; padding:12px; border:1px solid var(--line-2); border-radius:7px; }.cache-settings summary { cursor:pointer; font-size:13px; line-height:1.8; color:var(--ink-2); }.cache-settings[open] summary { margin-bottom:12px; }.cache-settings .f-hint { display:block; margin:8px 0; }
-.help-start { display:flex; align-items:center; justify-content:space-between; gap:20px; flex-wrap:wrap; padding:18px 20px; margin:18px 0; border:1px solid var(--amber-border); border-radius:10px; background:var(--amber-wash); }
+.help-start { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; padding:16px 20px; border:1px solid var(--line); border-radius:var(--radius-m); background:var(--bg-raise); }
 .help-start strong { font-size:15px; font-weight:600; }
-.help-start p { font-size:13px; color:var(--ink-2); line-height:1.8; margin-top:5px; }
 .help-start-actions { display:flex; gap:10px; flex-wrap:wrap; }
 .help-start-actions button,.api-guide-button { padding:8px 12px; border:1px solid var(--line-2); border-radius:7px; color:var(--amber-soft); font-size:13px; white-space:nowrap; }
 .help-start-actions button:hover,.api-guide-button:hover { background:var(--ink-wash); }
 .help-start-actions button:focus-visible,.api-guide-button:focus-visible { outline:2px solid var(--amber); outline-offset:2px; }
 .project-support { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; border:1px solid var(--line-2); border-radius:10px; background:var(--bg-raise); padding:14px 16px; }
-.project-support strong { font-family:var(--serif); color:var(--ink-1); font-size:16px; font-weight:500; }
 .project-support p { margin:5px 0 0; font-size:12px; line-height:1.6; color:var(--ink-3); }
 .config-fields { display:flex; flex-direction:column; gap:10px; border:0; padding:0; margin:0; min-width:0; }
-.settings-nav { display:flex; flex-wrap:wrap; gap:6px; position:sticky; top:-18px; z-index:2; padding:10px 0; background:var(--bg-app); }
-.settings-nav button { border:1px solid var(--line-2); border-radius:16px; padding:6px 12px; color:var(--ink-2); font-size:12px; }
-.settings-nav button:hover,.settings-nav button:focus-visible { color:var(--amber); border-color:var(--amber); }
-.panel { scroll-margin-top:76px; }
+.settings-nav {
+  grid-row: 1 / -1; display: flex; flex-direction: column; gap: 4px; padding: 12px;
+  overflow: auto; border-right: 1px solid var(--line); background: var(--bg-sink);
+}
+.settings-nav button {
+  flex: none; text-align: left; line-height: 18px; border: 1px solid transparent;
+  border-radius: var(--radius-s); padding: 8px 12px; color: var(--ink-2); font-size: 13px;
+}
+.settings-nav button:hover { color: var(--ink); background: var(--bg-raise); }
+.settings-nav button:focus-visible { outline: 2px solid var(--amber); }
+.settings-nav button[aria-current] {
+  color: var(--amber-soft); border-color: var(--amber-border); background: var(--amber-wash); font-weight: 600;
+}
+.settings-content { grid-row: 1 / -1; min-width: 0; min-height: 0; overflow: auto; padding: 20px 24px; }
 .auto-row { display:flex; align-items:center; justify-content:space-between; gap:20px; padding:10px 0; }
 .auto-row p { margin:5px 0 0; line-height:1.6; }
 .auto-switch { flex-shrink:0; width:38px; height:22px; border-radius:12px; background:var(--line-2); padding:3px; }
@@ -1097,13 +1134,11 @@ const AUTONOMY_TIERS: Autonomy[] = ['standard', 'careful']
 .auto-switch:disabled { opacity:.5; cursor:wait; }
 .auto-switch:focus-visible { outline:2px solid var(--amber); outline-offset:3px; }
 .settings-view {
-  flex: 1;
-  min-height: 0;
-  padding: 18px 22px 24px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  overflow: auto;
+  flex: 1; min-height: 0; min-width: 0;
+  display: grid;
+  grid-template-columns: 164px minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  overflow: hidden; container: settings / inline-size;
 }
 
 .reload {
@@ -1118,33 +1153,17 @@ const AUTONOMY_TIERS: Autonomy[] = ['standard', 'careful']
   color: var(--amber-soft);
 }
 
-.stv-head {
-  display: flex;
-  align-items: baseline;
-  gap: 12px;
-}
-.stv-caption {
-  font-family: var(--serif);
-  font-size: 15px;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  color: var(--ink-2);
-}
-.stv-note {
-  font-size: 11.5px;
-  color: var(--ink-3);
-}
 .stv-error {
   font-size: 12px;
   color: var(--terra-soft);
 }
 
 .panels {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 14px;
-  align-items: start;
+  display: grid; grid-template-columns: minmax(0, 1fr);
+  gap: 14px; width: 100%; max-width: 980px; margin: 0 auto;
 }
+.panels > :deep(.update-inline) { margin: 0; }
+.panels > * { min-width: 0; }
 .panel {
   border: 1px solid var(--line);
   border-radius: var(--radius-m);
@@ -1154,9 +1173,6 @@ const AUTONOMY_TIERS: Autonomy[] = ['standard', 'careful']
   flex-direction: column;
   gap: 10px;
   min-height: 120px;
-}
-.panel.wide {
-  grid-column: 1 / -1;
 }
 .p-head {
   display: flex;
@@ -1508,12 +1524,13 @@ const AUTONOMY_TIERS: Autonomy[] = ['standard', 'careful']
   line-height: 1.6;
 }
 
-@media (max-width: 900px) {
-  .panels {
-    grid-template-columns: 1fr;
-  }
+@container settings (max-width: 850px) {
+  .settings-nav { grid-column: 1 / -1; grid-row: 1; flex-direction: row; flex-wrap: wrap;
+    padding: 8px 12px; border-right: 0; border-bottom: 1px solid var(--line); }
+  .settings-nav button { padding: 6px 8px; font-size: 12px; }
+  .settings-content { grid-column: 1 / -1; grid-row: 2; padding: 12px; }
 }
-@media (max-width: 600px) {
+@container settings (max-width: 650px) {
   #settings-skills .item { flex-wrap: wrap; }
   #settings-skills .it-main { flex: 1 0 100%; }
 }

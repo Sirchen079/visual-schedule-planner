@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import AgendaExtras from './AgendaExtras.vue'
-import { occurrenceKey, occurrenceLanes, occurrenceRange } from '../../utils/eventPlacement'
+import { occurrenceKey, occurrenceLanes, occurrenceRange, occurrenceTitle } from '../../utils/eventPlacement'
 /**
  * 单日日历：按时间轴展示日程，全天和时间未定事项单独排列。
  */
 import { fitsCalendarAxis } from '../../utils/eventPlacement'
-import { computed, onMounted, ref } from 'vue'
-import { useIntervalFn } from '@vueuse/core'
+import { computed, ref } from 'vue'
+import { useElementSize, useIntervalFn } from '@vueuse/core'
 import { useRunStore } from '../../stores/run'
 import { groupOccurrencesByDate, projectGhosts, useScheduleStore } from '../../stores/schedule'
 import type { EventOccurrence } from '../../api/schedule'
@@ -15,7 +15,9 @@ import { blockPercent, cnNumber, hourLines, nowPercent, parseIsoDate, toIsoDate 
 const emit = defineEmits<{ (e: 'open', occ: EventOccurrence): void }>()
 
 const schedule = useScheduleStore()
-const lanes = computed(() => occurrenceLanes(schedule.dayItems))
+const axis = ref<HTMLElement | null>(null)
+const { height: axisHeight } = useElementSize(axis)
+const lanes = computed(() => occurrenceLanes(schedule.dayItems, axisHeight.value))
 const run = useRunStore()
 
 /** 本地时钟（「现在」指示线 30s 粒度） */
@@ -63,20 +65,13 @@ const clockText = computed(() => {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 })
 
-function blockStyle(start: string, end: string | null): Record<string, string> | null {
+function ghostStyle(start: string, end: string | null): Record<string, string> | null {
   const bp = blockPercent(start, end)
   return bp ? { top: `${bp.top}%`, height: `${bp.height}%` } : null
 }
 
-function ghostStyle(start: string, end: string | null): Record<string, string> | null {
-  return blockStyle(start, end)
-}
-
 const hourTicks = hourLines()
 
-onMounted(() => {
-  if (!schedule.dayDate) void schedule.loadSingleDay()
-})
 </script>
 
 <template>
@@ -108,26 +103,27 @@ onMounted(() => {
     </div>
     <div class="mast-rule" />
 
-    <AgendaExtras :items="otherItems" :show-date="false" @open="emit('open', $event)" />
+    <AgendaExtras :items="otherItems" :expanded="otherItems.length <= 3" :show-date="false" @open="emit('open', $event)" />
     <!-- 单日时间轴 -->
     <div class="dayaxis">
       <div class="gutter">
         <span v-for="t in hourTicks" :key="t.hm" :style="{ top: `${t.pct}%` }">{{ t.hm }}</span>
       </div>
-      <div class="col" :data-today="date === todayIso ? '' : null">
+      <div ref="axis" class="col" :data-today="date === todayIso ? '' : null">
         <!-- 课程块 -->
         <div
           v-for="o in timedItems"
           :key="occurrenceKey(o)"
           class="course"
-          :style="[blockStyle(o.start_time, o.end_time), lanes[occurrenceKey(o)]]"
+          :style="lanes[occurrenceKey(o)]"
           :data-open-end="o.end_time ? null : ''"
           role="button" tabindex="0"
-          :title="`${o.title} · 查看详情`"
+          :title="`${occurrenceTitle(o)} · ${occurrenceRange(o)} · ${o.location || '查看详情'}`"
+          :aria-label="`${occurrenceTitle(o)}，${occurrenceRange(o)}`"
           @click="emit('open', o)" @keydown.enter.prevent="emit('open', o)" @keydown.space.prevent="emit('open', o)"
         >
           <div v-if="o.location" class="room">{{ o.location }}</div>
-          <h3>{{ o.title }}</h3>
+          <h3><time>{{ o.start_time }}</time>{{ occurrenceTitle(o) }}</h3>
           <div class="meta">{{ occurrenceRange(o) }}</div>
         </div>
 
@@ -172,7 +168,7 @@ onMounted(() => {
 .paper {
   position: relative;
   width: 100%;
-  height: 100%;
+  min-height: 100%;
   background: var(--paper-bg);
   color: var(--paper-ink);
   border-radius: 3px;
@@ -286,7 +282,7 @@ onMounted(() => {
 /* 单日时间轴：42px 刻度 + 单栏 */
 .dayaxis {
   flex: 1;
-  min-height: 0;
+  min-height: 296px;
   display: grid;
   grid-template-columns: 42px 1fr;
 }
@@ -316,13 +312,14 @@ onMounted(() => {
 }
 
 .course {
+  container-type: size;
   position: absolute;
   left: 3px;
   right: 4px;
   background: var(--paper-hi);
   border: 1px solid var(--paper-line);
   border-radius: 3px;
-  padding: 6px 10px;
+  padding: 2px 8px;
   box-shadow: 0 1px 0 var(--paper-block-shadow);
   overflow: hidden;
   cursor: pointer;
@@ -341,6 +338,18 @@ onMounted(() => {
   outline: 1.5px solid var(--paper-accent);
   outline-offset: 1px;
 }
+.course h3, .course .room, .course .meta {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.course h3 time { display: none; margin-right: 8px; font: 11px var(--mono); color: var(--paper-ink-3); }
+@container (height < 50px) { .course .room { display: none; } }
+@container (height < 36px) {
+  .course .meta { display: none; }
+  .course h3 { margin: 0; line-height: 18px; }
+}
+@container (height < 36px) and (width >= 114px) { .course h3 time { display: inline; } }
 .course .room {
   font-family: var(--mono);
   font-size: 11px;
@@ -353,7 +362,7 @@ onMounted(() => {
   font-size: 13px;
   font-weight: 600;
   line-height: 1.25;
-  margin: 2px 0;
+  margin: 1px 0;
 }
 .course .meta {
   font-family: var(--mono);
@@ -406,6 +415,7 @@ onMounted(() => {
 }
 
 .nowline {
+  pointer-events: none;
   position: absolute;
   left: 0;
   right: 0;
@@ -424,7 +434,7 @@ onMounted(() => {
 }
 .nl-label {
   position: absolute;
-  right: 6px;
+  left: -50px;
   top: -10px;
   font-family: var(--mono);
   font-size: 10.5px;

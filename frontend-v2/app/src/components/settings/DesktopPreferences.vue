@@ -1,7 +1,5 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
-import AppUpdate from '../shell/AppUpdate.vue'
-import DiagnosticExport from './DiagnosticExport.vue'
 
 const desktop = window.zhishiDesktop
 const state = ref<DesktopPreferences | null>(null)
@@ -27,7 +25,7 @@ onUnmounted(() => { unsubscribe?.(); window.removeEventListener('focus', load) }
 <template>
   <section id="settings-desktop" class="desktop-panel" aria-labelledby="desktop-title">
     <header><h2 id="desktop-title">悬浮窗与桌面通知</h2><span>更改后自动保存</span></header>
-    <p v-if="!desktop" class="hint">请在新版知时桌面应用中打开此页，设置悬浮窗与系统通知。浏览器中仍可调整下方的其他功能。</p>
+    <p v-if="!desktop" class="hint">请在新版知时桌面应用中打开此页，设置悬浮窗与系统通知。其他设置可在浏览器中使用。</p>
     <p v-else-if="!loaded" class="hint">正在读取桌面设置…</p>
     <p v-if="error" class="error" role="alert">{{ error }} <button @click="load">重试</button></p>
     <template v-if="state">
@@ -54,8 +52,6 @@ onUnmounted(() => { unsubscribe?.(); window.removeEventListener('focus', load) }
       <p class="hint">{{ state.shortcutRegistered ? 'Ctrl + Alt + Z 可显示或隐藏悬浮窗，也可从系统托盘切换。' : 'Ctrl + Alt + Z 当前被其他应用占用；可使用本页开关或系统托盘。' }}</p>
     </template>
   </section>
-  <AppUpdate inline />
-  <DiagnosticExport />
 </template>
 
 <style scoped>

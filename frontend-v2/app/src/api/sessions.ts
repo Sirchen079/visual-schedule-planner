@@ -11,7 +11,10 @@ export interface ConversationState {
   active_run_id: string | null
   latest_run_id: string | null
   status: string
-  approvals: Array<{ action_id: number; tool: string; args: Record<string, unknown>; preview: string; grant_available: boolean; status: string }>
+  approvals: Array<{
+    action_id: number; tool: string; args: Record<string, unknown>; preview: string
+    before?: Record<string, unknown> | null; stale?: boolean; grant_available: boolean; status: string
+  }>
   plan: { id: number; title: string; steps: Array<Record<string, unknown>> } | null
   can_resume: boolean
   message_count: number

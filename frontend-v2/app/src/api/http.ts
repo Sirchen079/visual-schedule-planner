@@ -78,7 +78,7 @@ export async function request<T>(path: string, opts: HttpOptions = {}): Promise<
     })
   } catch (e) {
     if (e instanceof DOMException && e.name === 'AbortError') throw e
-    throw new HttpError(0, '网络错误：无法连接本地服务（127.0.0.1:8421）')
+    throw new HttpError(0, '无法连接知时的本地服务，请稍后重试。')
   }
   if (!res.ok) throw await normalizeError(res)
   if (res.status === 204) return undefined as T

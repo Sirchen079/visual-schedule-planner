@@ -277,19 +277,74 @@ describe('schedule store', () => {
     expect(urls.some((u) => u.includes('agenda?start=2026-08-31&end=2026-10-11'))).toBe(true) // 月
   })
 
-  it('接口失败：error 落消息，loading 复位', async () => {
+  it('连续翻周即时累加，前一周的响应不会覆盖当前数据', async () => {
+    const s = useScheduleStore()
+    await s.loadWeek('2026-09-07')
+    const pending: Array<(r: Response) => void> = []
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(resolve => pending.push(resolve))))
+    const first = s.shiftWeek(1)
+    expect(s.weekAnchor).toBe('2026-09-14')
+    expect(s.occurrences).toEqual([])
+    const second = s.shiftWeek(1)
+    expect(s.weekAnchor).toBe('2026-09-21')
+    pending[1](jsonResponse([{ ...WEEK[0], date: '2026-09-21', title: '本页' }]))
+    await second
+    pending[0](jsonResponse(WEEK))
+    await first
+    expect(s.weekAnchor).toBe('2026-09-21')
+    expect(s.occurrences.map(r => r.title)).toEqual(['本页'])
+  })
+
+  it.each(['day', 'week', 'month'] as const)('%s 同一页刷新期间丢弃已过时的请求错误', async mode => {
+    const s = useScheduleStore()
+    const pending: Array<(r: Response) => void> = []
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(resolve => pending.push(resolve))))
+    const first = s.loadAgenda(mode, '2026-09-07')
+    const second = s.loadAgenda(mode, '2026-09-07')
+    pending[0](jsonResponse({ detail: '旧错误' }, 500))
+    await first
+    expect(s.agenda[mode].error).toBeNull()
+    expect(s.agenda[mode].loading).toBe(true)
+    pending[1](jsonResponse(WEEK))
+    await second
+    expect(s.agenda[mode].items).toHaveLength(WEEK.length)
+    expect(s.agenda[mode].loading).toBe(false)
+  })
+
+  it('只打开今日时，刷新不请求周历', async () => {
+    const s = useScheduleStore()
+    await s.refreshAll()
+    expect(vi.mocked(globalThis.fetch).mock.calls.some(([url]) => String(url).includes('/agenda'))).toBe(false)
+    expect(s.today).toHaveLength(1)
+  })
+
+  it('接口失败只在对应的日历视图显示，loading 复位', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => jsonResponse({ detail: '后端炸了' }, 500)),
     )
     const s = useScheduleStore()
     await s.loadWeek('2026-09-07')
-    expect(s.error).toContain('后端炸了')
+    expect(s.agenda.week.error).toContain('后端炸了')
+    expect(s.agenda.day.error).toBeNull()
+    expect(s.error).toBeNull()
     expect(s.loadingWeek).toBe(false)
   })
 })
 
 describe('conflicts / freeSlots（冲突与空闲展示）', () => {
+  it('同一天的多组冲突分别保留，数量按冲突对计算', () => {
+    const s = useScheduleStore()
+    const date = toIsoDate(new Date())
+    const item = (title: string) => ({ title, date, start_time: '09:00', end_time: '10:00' })
+    s.conflicts = [
+      { date, items: [item('A'), item('B')] },
+      { date, items: [item('B'), item('C')] },
+    ]
+    expect(s.todayConflictPairs).toHaveLength(2)
+    expect(s.todayConflicts.map(i => i.title)).toEqual(['A', 'B', 'B', 'C'])
+  })
+
   beforeEach(() => {
     setActivePinia(createPinia())
   })

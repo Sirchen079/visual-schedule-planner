@@ -22,7 +22,8 @@ async function control(action: 'pin' | 'collapse' | 'hide' | 'main') {
 async function sync() {
   try { if (native) applyState(await native.state()) }
   catch (e) { error.value = e instanceof Error ? e.message : String(e) }
-  void conv.refresh()
+  if (conv.initialized) void conv.refresh()
+  if (!settings.loadingConfigs) void settings.loadConfigs()
   void settings.reconcileTheme()
 }
 function keydown(e: KeyboardEvent) {

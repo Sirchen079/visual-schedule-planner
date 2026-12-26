@@ -24,6 +24,7 @@ it('loads task schedules, deadlines and subtasks into every view and refreshes m
       : request.pathname.endsWith('/day') ? { date: day, items: filtered } : []))
   }))
   const store = useScheduleStore()
+  await store.loadWeek('2032-01-12')
   await store.loadSingleDay('2032-01-16')
   await store.loadMonth('2032-01-01')
   await store.refreshAll()

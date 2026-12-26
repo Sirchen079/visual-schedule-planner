@@ -123,7 +123,8 @@ class ToolDiscovery:
         try:
             result = await ctx.tool_manager.handle_call(
                 ToolCallPart(name, arguments, tool_call_id=ctx.tool_call_id),
-                approved=ctx.tool_call_approved, wrap_validation_errors=False)
+                approved=ctx.tool_call_approved, metadata=ctx.tool_call_metadata,
+                wrap_validation_errors=False)
         except ValidationError as exc:
             raise ModelRetry(str(exc)) from exc
         if isinstance(result, ToolDenied):

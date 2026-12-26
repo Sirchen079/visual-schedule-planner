@@ -15,13 +15,15 @@ from pathlib import Path
 from typing import Any, AsyncIterator
 
 from pydantic_ai import Agent
+from pydantic_ai.exceptions import ApprovalRequired
 from pydantic_ai.mcp import MCPToolset
-from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults, RunContext
+from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults, RunContext, ToolDenied
 from sqlalchemy.orm import Session
 
 from zhishi.agent import events as ev
 from zhishi.agent import prompts
-from zhishi.agent.permissions import IRREVOCABLE_TOOLS, classify
+from zhishi.agent import approval_preview
+from zhishi.agent.permissions import DAY_WRITES, classify, day_entry, grant_available
 from zhishi.agent.tool_feedback import FailureTracker, add_followup, failure_result
 
 
@@ -286,13 +288,15 @@ class AgentRuntime:
 
         async def _fn(ctx: RunContext[AgentDeps], **kw):
             db: Session = ctx.deps.db
-            if not ctx.tool_call_approved:  # deferred 恢复的已批准调用直接放行，不再落审批
+            day_write = spec.name in DAY_WRITES
+            if day_write:
+                kw = approval_preview.reviewed_args(spec.name, kw)
+            elif not ctx.tool_call_approved:
                 verdict = classify(db, spec.name, kw)
                 if verdict == "deny":
                     return json.dumps({"ok": False, "error": f"工具 {spec.name} 不在白名单"},
                                       ensure_ascii=False)
                 if verdict == "confirm":
-                    from pydantic_ai.exceptions import ApprovalRequired
                     raise ApprovalRequired(metadata={"tool": spec.name, "args": kw})
             tracker = getattr(ctx.deps, 'failure_tracker', None)
             blocked = tracker.blocked(spec.name, kw) if tracker else None
@@ -308,7 +312,8 @@ class AgentRuntime:
                 if ctx.deps.run_id and ctx.tool_call_id:
                     receipt = AIToolExecution(run_id=ctx.deps.run_id, call_id=ctx.tool_call_id, tool=spec.name)
                     tool_db.add(receipt)
-                    tool_db.commit()
+                    if not day_write:
+                        tool_db.commit()
 
                 def save_result(value, status='completed'):
                     value = add_followup(spec.name, kw, value)
@@ -331,7 +336,23 @@ class AgentRuntime:
 
                 def invoke_sync():
                     try:
+                        if day_write:
+                            # Hold the SQLite writer lock from the existence check through
+                            # the write. Parallel calls cannot both treat the same day as new.
+                            tool_db.connection().exec_driver_sql('BEGIN IMMEDIATE')
+                            if ctx.tool_call_approved:
+                                current = day_entry(tool_db, spec.name, kw)
+                                expected = (ctx.tool_call_metadata or {}).get('day_version')
+                                if expected != approval_preview.day_version(current):
+                                    return save_result(json.dumps({
+                                        'ok': False, 'code': 'stale_approval', 'write_status': 'not_applied',
+                                        'error': '记录已变更，未执行旧审批。请重新核对当前内容。',
+                                    }, ensure_ascii=False), 'failed')
+                            elif classify(tool_db, spec.name, kw) == 'confirm':
+                                raise ApprovalRequired(metadata={"tool": spec.name, "args": kw})
                         return save_result(spec.fn(*call_args, **call_kw))
+                    except ApprovalRequired:
+                        raise
                     except Exception as exc:
                         tool_db.rollback()
                         save_result(failure_result(exc, tool=spec.name, arguments=kw,
@@ -355,6 +376,8 @@ class AgentRuntime:
                         except BaseException:   # 含 CancelledError：先回滚再外抛
                             _safe_rollback(tool_db)
                             raise
+                except ApprovalRequired:
+                    raise
                 except Exception as exc:
                     _safe_rollback(db)   # 兜底：run 级会话不得滞留「待回滚」毒化态
                     from zhishi.infra.diagnostics import record, error_details
@@ -622,6 +645,9 @@ class AgentRuntime:
         node_text = ''
         baseline_responses = set()
 
+        denied_ids = {call_id for call_id, decision in deferred_results.approvals.items()
+                      if isinstance(decision, ToolDenied)} if deferred_results else set()
+
         def snapshot():
             messages = list(current_run.all_messages())
             committed = ''.join(p.content for m in messages if id(m) not in baseline_responses
@@ -662,6 +688,8 @@ class AgentRuntime:
                                     yield extra
                                     continue
                                 for out in _translate(evt):
+                                    if out['type'] == 'tool_call_result' and out['call_id'] in denied_ids:
+                                        out.update(ok=False, denied=True, result_preview='已拒绝，未执行。')
                                     yield out
                                     collected.append(out)
                             node_text = ''
@@ -725,17 +753,21 @@ class AgentRuntime:
                 from zhishi.agent.tool_discovery import actual_tool_call
                 call = actual_tool_call(call)
                 args = _args_dict(call.args)
-                from zhishi.agent.approval_preview import build as approval_preview
-                preview = approval_preview(db, call.tool_name, args)
+                version, before = '', None
+                if call.tool_name in DAY_WRITES:
+                    args = run_output.metadata[call.tool_call_id]['args']
+                    preview, version, before = approval_preview.review_day(db, call.tool_name, args)
+                else:
+                    preview = approval_preview.build(db, call.tool_name, args)
                 action = AIPendingAction(
                     conversation_id=conversation_id, run_id=run_id,
                     tool_call_id=call.tool_call_id, tool_name=call.tool_name,
                     args_json=json.dumps(args, ensure_ascii=False, default=str),
-                    preview=preview, status="pending")
+                    preview=preview, grant_token=version, status="pending")
                 db.add(action); db.commit(); db.refresh(action)
                 yield _sse_event(ev.ToolApprovalRequested, action_id=action.id,
                                  tool=call.tool_name, args=args, preview=preview,
-                                 grant_available=call.tool_name not in IRREVOCABLE_TOOLS)
+                                 before=before, grant_available=grant_available(call.tool_name))
             run_row.status = waiting
             done_reason = waiting
         else:

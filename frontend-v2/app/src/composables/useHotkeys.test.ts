@@ -49,6 +49,26 @@ function wireOverlay(deps: HotkeyControllerDeps): { set(v: boolean): void; get()
 const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0))
 
 describe('eventCombo 事件规范化', () => {
+  it('隐藏对话或同批多项审批时 y/n 不代替用户选择，剩一项时可用', () => {
+    const deps = makeDeps()
+    deps.chatVisible = () => false
+    deps.run.pendingApproval = { actionId: 7, outcome: null }
+    deps.run.approvalLedger = [deps.run.pendingApproval]
+    const c = createHotkeyController(deps)
+    c.handle(ev('y'))
+    c.handle(ev('n'))
+    deps.chatVisible = () => true
+    deps.run.approvalLedger.push({ actionId: 8, outcome: null })
+    c.handle(ev('y'))
+    c.handle(ev('n'))
+    expect(deps.run.approve).not.toHaveBeenCalled()
+    expect(deps.run.reject).not.toHaveBeenCalled()
+    deps.run.pendingApproval.outcome = 'approved'
+    c.handle(ev('n'))
+    expect(deps.run.reject).toHaveBeenCalledWith(8)
+    c.dispose()
+  })
+
   it('单键与修饰键组合', () => {
     expect(eventCombo(ev('g'))).toBe('g')
     expect(eventCombo(ev('F', { shiftKey: true }))).toBe('shift+f')

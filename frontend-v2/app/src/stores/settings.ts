@@ -57,8 +57,8 @@ export const AUTONOMY_LABELS: Record<Autonomy, string> = {
 }
 
 export const AUTONOMY_DESC: Record<Autonomy, string> = {
-  standard: '安全类写入（如新建日程）直接执行；删除等敏感操作逐一请你批准。',
-  careful: '所有写入都逐一请你批准，包括新建。最安心，也最受打扰。',
+  standard: '新建日程可直接执行。改写已有日记或同一天的任务排期前，先请你确认。',
+  careful: '每次写入前都请你确认，包括新建日程和任务。',
 }
 
 /** 从平铺表读自治档位，非法/缺失值回落 standard（后端缺省档）。 */
@@ -69,6 +69,8 @@ export function readAutonomy(settings: SettingsMap | null): Autonomy {
 export const useSettingsStore = defineStore('settings', {
   state: () => ({
     settings: null as SettingsMap | null,
+    chatCollapsed: false,
+    chatPreferenceSet: false,
     grants: null as Grant[] | null,
     mcpServers: null as MCPServerInfo[] | null,
     configs: null as AiConfigInfo[] | null,
@@ -120,7 +122,9 @@ export const useSettingsStore = defineStore('settings', {
      */
     async reconcileTheme(): Promise<void> {
       try {
-        const remote = (await getSettings())['ui.theme']
+        const prefs = await getSettings()
+        const remote = prefs['ui.theme']
+        if (!this.chatPreferenceSet) this.chatCollapsed = prefs['ui.chat_collapsed'] === 'true'
         const local = currentTheme()
         if (remote === 'light' || remote === 'dark') {
           if (remote !== local) applyTheme(remote)
@@ -130,6 +134,14 @@ export const useSettingsStore = defineStore('settings', {
       } catch {
         // 后端不可达：保持本地主题，下次启动再调和
       }
+    },
+
+    async setChatCollapsed(collapsed: boolean) {
+      this.chatPreferenceSet = true
+      this.chatCollapsed = collapsed
+      try {
+        await updateSettings({ 'ui.chat_collapsed': String(collapsed) })
+      } catch { /* 偏好写入失败时，当前窗口仍按选择显示。 */ }
     },
 
     /** 设置页切换主题后持久化（调用方已 applyTheme 即点即生效）；落库失败不打扰。 */

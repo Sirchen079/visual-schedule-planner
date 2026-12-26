@@ -10,18 +10,32 @@ from zhishi.domain.models import Task, TaskScheduleEntry
 from zhishi.domain.schedule.schemas import ScheduleEntryCreate, ScheduleEntryUpdate
 
 
+def entry_for_day(db: Session, task_id: int, day: date) -> TaskScheduleEntry | None:
+    return db.scalar(select(TaskScheduleEntry).where(
+        TaskScheduleEntry.task_id == task_id, TaskScheduleEntry.date == day))
+
+
 def assign_task_to_day(db: Session, task_id: int, day: date, *,
                        start_time: str | None = None, end_time: str | None = None,
                        source: str = "manual", note: str = "", commit: bool = True) -> TaskScheduleEntry:
     task = db.get(Task, task_id)
     if task is None or task.deleted_at is not None:
         raise LookupError(f"task {task_id} 不存在")
-    entry = db.scalar(select(TaskScheduleEntry)
-                      .where(TaskScheduleEntry.task_id == task_id, TaskScheduleEntry.date == day))
+    entry = entry_for_day(db, task_id, day)
+    if source == 'ai':
+        slot = ScheduleEntryCreate(task_id=task_id, date=day, start_time=start_time, end_time=end_time)
+        start = slot.start_time or (entry and entry.start_time)
+        end = slot.end_time or (entry and entry.end_time)
+        if start and end and end <= start:
+            raise ValueError('同一天的结束时间须晚于开始时间。调整排期时请核对起止时间。')
     if entry is None:
         entry = TaskScheduleEntry(task_id=task_id, date=day, source=source)
         db.add(entry)
-    entry.start_time, entry.end_time = start_time, end_time
+    # 再次安排同一天或只补充备注时，未提供的时间沿用原值。
+    if start_time is not None:
+        entry.start_time = start_time
+    if end_time is not None:
+        entry.end_time = end_time
     if note:
         entry.note = note
     if commit:

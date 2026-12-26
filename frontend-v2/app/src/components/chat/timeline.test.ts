@@ -8,6 +8,21 @@ function msg(id: number, role: string, text: string): ConversationMessage {
 }
 
 describe('buildTimeline：历史 + live run 合并', () => {
+  it('续跑后清理旧的等待标记与重复工具占位，保留已有正文、已执行工具和最新待审卡', () => {
+    const waiting = msg(2, 'assistant', '')
+    waiting.display.status = 'awaiting_approval'
+    waiting.display.tools = [{type: 'tool_call_started', call_id: 'a'}]
+    const next = msg(3, 'assistant', '下一步')
+    next.display.status = 'awaiting_approval'
+    const rows = () => buildTimeline({ messages: [msg(1, 'user', '安排'), waiting, next], run: initialRunState() })
+    expect(rows()).toHaveLength(2)
+    expect(rows()[1]).toMatchObject({ display: { status: 'awaiting_approval' } })
+    waiting.display.text = '已查到行程'
+    waiting.display.tools.push({ type: 'tool_call_started', call_id: 'b' }, { type: 'tool_call_result', call_id: 'b' })
+    expect(rows()[1]).toMatchObject({ text: '已查到行程', display: { status: undefined, tools: [{ call_id: 'b' }, { call_id: 'b' }] } })
+    expect(waiting.display.status).toBe('awaiting_approval')
+  })
+
   it('历史消息按服务端顺序；无 run 内容时只返回历史', () => {
     const items = buildTimeline({
       messages: [msg(1, 'user', '你好'), msg(2, 'assistant', '你好呀')],

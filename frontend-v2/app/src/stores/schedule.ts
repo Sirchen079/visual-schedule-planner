@@ -116,20 +116,23 @@ export function projectGhosts(
   return out.sort((x, y) => x.date.localeCompare(y.date) || x.start.localeCompare(y.start))
 }
 
+export type CalendarMode = 'day' | 'week' | 'month'
+const agendaView = () => ({
+  anchor: '',
+  items: [] as EventOccurrence[],
+  loading: false,
+  error: null as string | null,
+  request: 0,
+})
+const agendaLabels = { day: '单日日程', week: '周日程', month: '月历' }
+
 export const useScheduleStore = defineStore('schedule', {
   state: () => ({
     /** 今日视图条目（/api/schedule/day） */
     today: null as DayItem[] | null,
     todayDate: '' as string,
-    /** 周视图：当前锚点（周一 ISO）与该周展开出的日程 */
-    weekAnchor: '' as string,
-    occurrences: [] as EventOccurrence[],
-    /** 日视图：聚焦的单日（ISO）与该日展开出的日程（expand，start=end=当日） */
-    dayDate: '' as string,
-    dayOccurrences: [] as EventOccurrence[],
-    /** 月视图：锚点（当月 1 号 ISO）与 6 周网格展开出的日程 */
-    monthAnchor: '' as string,
-    monthOccurrences: [] as EventOccurrence[],
+    agenda: { day: agendaView(), week: agendaView(), month: agendaView() },
+    requests: { today: 0, conflicts: 0, freeSlots: 0 },
     /** 冲突检测（今日起 7 日窗，每天一条含无冲突日；null=尚未加载） */
     conflicts: null as ConflictDay[] | null,
     loadingConflicts: false,
@@ -139,37 +142,46 @@ export const useScheduleStore = defineStore('schedule', {
     loadingFreeSlots: false,
     freeSlotsError: null as string | null,
     loadingToday: false,
-    loadingWeek: false,
-    loadingDayView: false,
-    loadingMonth: false,
     error: null as string | null,
     /** 最近一次成功刷新的时间戳（自动刷新的可见证据） */
     lastRefreshedAt: null as number | null,
   }),
 
   getters: {
+    weekAnchor: state => state.agenda.week.anchor,
+    dayDate: state => state.agenda.day.anchor,
+    monthAnchor: state => state.agenda.month.anchor,
+    occurrences: state => state.agenda.week.items,
+    dayOccurrences: state => state.agenda.day.items,
+    monthOccurrences: state => state.agenda.month.items,
+    loadingWeek: state => state.agenda.week.loading,
+    loadingDayView: state => state.agenda.day.loading,
+    loadingMonth: state => state.agenda.month.loading,
     /** 当前加载周的 7 天（周一 → 周日） */
     weekDates(state): string[] {
-      return state.weekAnchor ? weekDates(state.weekAnchor) : []
+      return state.agenda.week.anchor ? weekDates(state.agenda.week.anchor) : []
     },
     byDate(state): Record<string, EventOccurrence[]> {
-      return groupOccurrencesByDate(state.occurrences)
+      return groupOccurrencesByDate(state.agenda.week.items)
     },
     weekSummary(): WeekSummary {
       return weekSummary(this.weekDates, this.byDate)
     },
     /** 日视图条目（日内按开始时间排序） */
     dayItems(state): EventOccurrence[] {
-      return [...state.dayOccurrences].sort((a, b) => (a.start_time ?? '').localeCompare(b.start_time ?? ''))
+      return state.agenda.day.items
     },
     /** 月视图按日分组（键为 6 周网格内的 ISO 日期） */
     monthByDate(state): Record<string, EventOccurrence[]> {
-      return groupOccurrencesByDate(state.monthOccurrences)
+      return groupOccurrencesByDate(state.agenda.month.items)
     },
-    /** 今日冲突项（今日页警示带数据源；conflicts 逐日聚合，取今日那条的 items）。 */
-    todayConflicts(state): ConflictItem[] {
+    /** 接口每条返回一对冲突，同一天可以有多对。 */
+    todayConflictPairs(state): ConflictDay[] {
       const today = toIsoDate(new Date())
-      return state.conflicts?.find((c) => c.date === today)?.items ?? []
+      return (state.conflicts ?? []).filter(c => c.date === today && c.items.length)
+    },
+    todayConflicts(): ConflictItem[] {
+      return this.todayConflictPairs.flatMap(c => c.items)
     },
     /** 近 7 日窗内今日之后的冲突日（只含有 items 的，按日期升序）。 */
     upcomingConflictDays(state): ConflictDay[] {
@@ -181,9 +193,7 @@ export const useScheduleStore = defineStore('schedule', {
     loading(state): boolean {
       return (
         state.loadingToday ||
-        state.loadingWeek ||
-        state.loadingDayView ||
-        state.loadingMonth ||
+        Object.values(state.agenda).some(view => view.loading) ||
         state.loadingConflicts ||
         state.loadingFreeSlots
       )
@@ -192,83 +202,99 @@ export const useScheduleStore = defineStore('schedule', {
 
   actions: {
     async loadToday(): Promise<void> {
+      const request = ++this.requests.today
       this.loadingToday = true
       this.error = null
       const date = toIsoDate(new Date())
-      // 冲突/空闲与今日视图同源刷新：今日页是默认落地页，且 run done → refreshAll →
-      // loadToday，AI 写操作落库后冲突警示带/空闲条随最新日程更新（不重复发第二遍）。
+      if (this.todayDate && this.todayDate !== date) {
+        this.today = this.freeSlots = this.conflicts = null
+        this.todayDate = ''
+      }
       const extras = Promise.all([this.loadConflicts(), this.loadFreeSlots()])
       try {
         const view = await getDayView(date)
-        if (date !== toIsoDate(new Date())) return // 请求期间跨天：丢弃过期结果
+        if (request !== this.requests.today || date !== toIsoDate(new Date())) return
         this.today = view.items
         this.todayDate = view.date
         this.lastRefreshedAt = Date.now()
       } catch (e) {
-        this.error = e instanceof Error ? e.message : '今日日程加载失败'
+        if (request === this.requests.today) this.error = e instanceof Error ? e.message : '今日日程加载失败'
       } finally {
-        this.loadingToday = false
+        if (request === this.requests.today) this.loadingToday = false
         await extras // 跨天早退路径也等到冲突/空闲落定，避免 loading 与断言竞态
       }
     },
 
     /** 冲突检测（今日起 7 日窗；今日页警示带 + 「近 7 日」展开区，逐日聚合、空 items 日自然过滤）。 */
     async loadConflicts(): Promise<void> {
+      const request = ++this.requests.conflicts
       this.loadingConflicts = true
       this.conflictsError = null
       const start = toIsoDate(new Date())
       const end = addDays(start, 6)
       try {
         const days = await getConflicts(start, end)
+        if (request !== this.requests.conflicts || start !== toIsoDate(new Date())) return
         this.conflicts = [...days].sort((a, b) => a.date.localeCompare(b.date))
         this.lastRefreshedAt = Date.now()
       } catch (e) {
-        this.conflictsError = e instanceof Error ? e.message : '冲突检测加载失败'
+        if (request === this.requests.conflicts) this.conflictsError = e instanceof Error ? e.message : '冲突检测加载失败'
       } finally {
-        this.loadingConflicts = false
+        if (request === this.requests.conflicts) this.loadingConflicts = false
       }
     },
 
     /** 今日空闲时段（工作时段内 ≥30 分钟整段空档；今日页「今日空闲」展示）。 */
     async loadFreeSlots(): Promise<void> {
+      const request = ++this.requests.freeSlots
       this.loadingFreeSlots = true
       this.freeSlotsError = null
       const date = toIsoDate(new Date())
       try {
         const slots = await getFreeSlots(date, 30)
-        if (date !== toIsoDate(new Date())) return // 请求期间跨天：丢弃过期结果
+        if (request !== this.requests.freeSlots || date !== toIsoDate(new Date())) return
         this.freeSlots = slots
         this.lastRefreshedAt = Date.now()
       } catch (e) {
-        this.freeSlotsError = e instanceof Error ? e.message : '空闲时段加载失败'
+        if (request === this.requests.freeSlots) this.freeSlotsError = e instanceof Error ? e.message : '空闲时段加载失败'
       } finally {
-        this.loadingFreeSlots = false
+        if (request === this.requests.freeSlots) this.loadingFreeSlots = false
       }
     },
 
-    /** 加载某一周（锚点为该周周一 ISO）；缺省 = 今天所在周。 */
-    async loadWeek(anchor?: string): Promise<void> {
-      this.loadingWeek = true
-      this.error = null
-      const monday = anchor ?? mondayOf(toIsoDate(new Date()))
+    /** 点击时先移到目标日期。连续翻页和保存后的刷新各自只采用最新结果。 */
+    async loadAgenda(mode: CalendarMode, anchor: string): Promise<void> {
+      const view = this.agenda[mode]
+      const request = ++view.request
+      if (view.anchor !== anchor) view.items = []
+      view.anchor = anchor
+      view.loading = true
+      view.error = null
+      const { start, end } = mode === 'month' ? monthGridBounds(anchor)
+        : { start: anchor, end: mode === 'week' ? addDays(anchor, 6) : anchor }
       try {
-        const list = await getAgenda(monday, weekDates(monday)[6])
-        this.weekAnchor = monday
-        this.occurrences = [...list].sort(
+        const items = await getAgenda(start, end)
+        if (request !== view.request) return
+        view.items = items.sort(
           (a, b) => a.date.localeCompare(b.date) || (a.start_time ?? '').localeCompare(b.start_time ?? ''),
         )
         this.lastRefreshedAt = Date.now()
       } catch (e) {
-        this.error = e instanceof Error ? e.message : '周日程加载失败'
+        if (request === view.request) view.error = e instanceof Error ? e.message : agendaLabels[mode] + '加载失败'
       } finally {
-        this.loadingWeek = false
+        if (request === view.request) view.loading = false
       }
+    },
+
+    loadWeek(anchor?: string) {
+      return this.loadAgenda('week', anchor ?? mondayOf(toIsoDate(new Date())))
     },
 
     /** run 到达 done（写操作落库）后由壳层调用：今日 + 已加载过的视图一次拉齐
      *  （已批准的幽灵块在数据到达后自动转实体块；loadToday 连带刷新冲突/空闲）。 */
     async refreshAll(): Promise<void> {
-      const tasks: Promise<void>[] = [this.loadToday(), this.loadWeek(this.weekAnchor || undefined)]
+      const tasks = [this.loadToday()]
+      if (this.weekAnchor) tasks.push(this.loadWeek(this.weekAnchor))
       if (this.dayDate) tasks.push(this.loadSingleDay(this.dayDate))
       if (this.monthAnchor) tasks.push(this.loadMonth(this.monthAnchor))
       await Promise.all(tasks)
@@ -280,22 +306,8 @@ export const useScheduleStore = defineStore('schedule', {
       await this.loadWeek(dir === 0 ? mondayOf(toIsoDate(new Date())) : addDays(base, dir * 7))
     },
 
-    /** 加载单日（expand：start=end=date）；缺省 = 已聚焦日或今天。
-     *  锚点先行落位：视图组件挂载守卫据此避免重复拉取，日标签即刻可见。 */
-    async loadSingleDay(date?: string): Promise<void> {
-      const d = date ?? (this.dayDate || toIsoDate(new Date()))
-      this.dayDate = d
-      this.loadingDayView = true
-      this.error = null
-      try {
-        const list = await getAgenda(d, d)
-        this.dayOccurrences = [...list].sort((a, b) => (a.start_time ?? '').localeCompare(b.start_time ?? ''))
-        this.lastRefreshedAt = Date.now()
-      } catch (e) {
-        this.error = e instanceof Error ? e.message : '单日日程加载失败'
-      } finally {
-        this.loadingDayView = false
-      }
+    loadSingleDay(date?: string) {
+      return this.loadAgenda('day', date || this.dayDate || toIsoDate(new Date()))
     },
 
     /** 日视图平移（prev/next/今天）。 */
@@ -304,24 +316,8 @@ export const useScheduleStore = defineStore('schedule', {
       await this.loadSingleDay(dir === 0 ? toIsoDate(new Date()) : addDays(base, dir))
     },
 
-    /** 加载月视图（expand 覆盖 6 周网格首末）；缺省 = 已锚定月或当月。锚点先行落位（同上）。 */
-    async loadMonth(anchor?: string): Promise<void> {
-      const first = anchor ?? (this.monthAnchor || firstOfMonth(toIsoDate(new Date())))
-      this.monthAnchor = first
-      this.loadingMonth = true
-      this.error = null
-      try {
-        const { start, end } = monthGridBounds(first)
-        const list = await getAgenda(start, end)
-        this.monthOccurrences = [...list].sort(
-          (a, b) => a.date.localeCompare(b.date) || (a.start_time ?? '').localeCompare(b.start_time ?? ''),
-        )
-        this.lastRefreshedAt = Date.now()
-      } catch (e) {
-        this.error = e instanceof Error ? e.message : '月历加载失败'
-      } finally {
-        this.loadingMonth = false
-      }
+    loadMonth(anchor?: string) {
+      return this.loadAgenda('month', anchor || this.monthAnchor || firstOfMonth(toIsoDate(new Date())))
     },
 
     /** 月视图平移（prev/next/本月）。 */

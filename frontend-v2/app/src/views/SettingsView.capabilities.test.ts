@@ -5,13 +5,15 @@ import SettingsView from './SettingsView.vue'
 import { useSettingsStore } from '../stores/settings'
 import type { AiConfigInfo } from '../api/settings'
 
-vi.mock('vue-router', () => ({ useRoute: () => ({ query: {} }) }))
+const navigation = vi.hoisted(() => ({ replace: vi.fn() }))
+vi.mock('vue-router', () => ({ useRoute: () => ({ query: {} }), useRouter: () => navigation }))
 vi.mock('vue', async importOriginal => ({
   ...await importOriginal<typeof import('vue')>(),
   useSSRContext: () => ({ modules: new Set<string>() }),
 }))
 
 interface Form {
+  active: Ref<string>; jump(section: string): void
   skillFormOpen: Ref<boolean>; skillName: Ref<string>; skillDesc: Ref<string>
   skillContent: Ref<string>; skillEnabled: Ref<boolean>; skillFormError: Ref<string | null>
   toggleSkillForm(): void; inspectSkill(id: number): Promise<void>; submitSkillForm(): Promise<void>
@@ -24,6 +26,16 @@ interface Form {
   submitConfigForm(): Promise<void>; discoverModels(): Promise<void>
 }
 const scopes: ReturnType<typeof effectScope>[] = []
+it('opens a settings category by URL and keeps an unfinished configuration', () => {
+  const f = form()
+  expect(f.active.value).toBe('desktop')
+  f.openConfigCreate()
+  f.configName.value = '我的配置'
+  f.jump('assistant')
+  expect(navigation.replace).toHaveBeenCalledWith({ path: '/settings', query: { section: 'assistant' } })
+  expect(f.configName.value).toBe('我的配置')
+})
+
 function form(): Form {
   const scope = effectScope(); scopes.push(scope)
   // Exercise the actual SFC setup and its store requests without a browser environment.

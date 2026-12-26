@@ -1,13 +1,10 @@
-/**
- * 日记 store：当日编辑器 + 历史列表（/journal 视图）。
- *
- * - 保存走 PUT upsert（幂等）：本地先落 pending 态，成功后同步列表与当前条目；
- *   操作失败时行内显示 actionError。
- * - refreshAll 供 run done 自动刷新（AI 工具 write_journal 落库在 done 前）。
- */
+import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
-import type { JournalEntry } from '../api/journal'
-import { deleteJournalDay, getJournalDay, listJournal, upsertJournalDay } from '../api/journal'
+import { HttpError } from '../api/http'
+import type { JournalDraft, JournalEntry } from '../api/journal'
+import {
+  deleteJournalDay, getJournalDay, listJournal, listJournalDrafts, upsertJournalDay, writeJournalDraft,
+} from '../api/journal'
 import { toIsoDate } from '../utils/date'
 
 export const MOOD_PRESETS: Array<{ key: string; label: string }> = [
@@ -23,96 +20,208 @@ export function moodLabel(mood: string | null | undefined): string {
   return MOOD_PRESETS.find((m) => m.key === mood)?.label ?? mood
 }
 
-export const useJournalStore = defineStore('journal', {
-  state: () => ({
-    /** 按日期倒序排列的历史日记。 */
-    entries: null as JournalEntry[] | null,
-    loading: false,
-    /** 当前编辑中的日期（ISO）与该日条目 */
-    activeDay: '' as string,
-    activeEntry: null as JournalEntry | null,
-    loadingDay: false,
-    saving: false,
-    error: null as string | null,
-    actionError: null as string | null,
-    lastRefreshedAt: null as number | null,
-  }),
+export const useJournalStore = defineStore('journal', () => {
+  const entries = ref<JournalEntry[] | null>(null)
+  const activeDay = ref('')
+  const activeEntry = ref<JournalEntry | null>(null)
+  const drafts = ref<Record<string, JournalDraft>>({})
+  const draft = computed(() => drafts.value[activeDay.value])
+  const changedElsewhere = computed(() => !!draft.value &&
+    draft.value.base_updated_at !== (activeEntry.value?.updated_at ?? null))
+  const loading = ref(false)
+  const loadingDay = ref(false)
+  const savingDay = ref('')
+  const saving = computed(() => !!savingDay.value)
+  const error = ref<string | null>(null)
+  const readError = ref<string | null>(null)
+  const actionError = ref<string | null>(null)
+  const draftStatus = ref<Record<string, 'pending' | 'failed'>>({})
+  const hasMore = ref(false)
+  let listLimit = 30
+  let listRequest = 0
+  let dayRequest = 0
+  let draftsLoaded: Promise<void> | undefined
 
-  actions: {
-    async load(): Promise<void> {
-      this.loading = true
-      this.error = null
+  async function load(more = false) {
+    if (more) listLimit += 30
+    const request = ++listRequest
+    loading.value = true
+    error.value = null
+    try {
+      const rows = await listJournal(listLimit + 1)
+      if (request !== listRequest) return
+      hasMore.value = rows.length > listLimit
+      entries.value = rows.slice(0, listLimit)
+    } catch (e) {
+      if (request === listRequest) error.value = e instanceof Error ? e.message : '日记本加载失败'
+    } finally {
+      if (request === listRequest) loading.value = false
+    }
+  }
+
+  function restoreDrafts() {
+    return draftsLoaded ??= listJournalDrafts().then(rows => {
+      drafts.value = Object.fromEntries(rows.map(row => [row.date, row]))
+    }).catch(e => {
+      draftsLoaded = undefined
+      throw e
+    })
+  }
+
+  async function openDay(day = activeDay.value || toIsoDate(new Date()), background = false) {
+    if (day !== activeDay.value) {
+      void flushDraft()
+      activeEntry.value = null
+      activeDay.value = day
+    }
+    const request = ++dayRequest
+    if (!background) loadingDay.value = true
+    readError.value = actionError.value = null
+    try {
+      const [entry] = await Promise.all([getJournalDay(day), restoreDrafts()])
+      if (request === dayRequest) activeEntry.value = entry
+    } catch (e) {
+      if (request !== dayRequest) return
+      const message = e instanceof Error ? e.message : '日记读取失败'
+      if (background) actionError.value = message
+      else readError.value = message
+    } finally {
+      if (request === dayRequest) loadingDay.value = false
+    }
+  }
+
+  // 同一编辑器里的草稿写入、保存和丢弃按输入顺序落盘。
+  let writes = Promise.resolve()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let scheduled = ''
+  function flushDraft(day = scheduled): Promise<void> {
+    if (!day) return writes
+    if (scheduled === day) {
+      clearTimeout(timer)
+      scheduled = ''
+    }
+    draftStatus.value[day] = 'pending'
+    writes = writes.then(async () => {
+      const value = drafts.value[day]
       try {
-        this.entries = await listJournal()
-        this.lastRefreshedAt = Date.now()
+        await writeJournalDraft(day, value)
+        if (drafts.value[day] === value) delete draftStatus.value[day]
+      } catch {
+        draftStatus.value[day] = 'failed'
+      }
+    })
+    return writes
+  }
+
+  function edit(content: string, mood: string | null) {
+    const day = activeDay.value
+    const saved = activeEntry.value
+    if (!day || readError.value) return
+    if (content === (saved?.content ?? '') && mood === (saved?.mood ?? null) && savingDay.value !== day) {
+      delete drafts.value[day]
+    } else {
+      drafts.value[day] = {
+        date: day, content, mood,
+        base_updated_at: draft.value ? draft.value.base_updated_at : saved?.updated_at ?? null,
+      }
+    }
+    clearTimeout(timer)
+    draftStatus.value[day] = 'pending'
+    scheduled = day
+    timer = setTimeout(() => void flushDraft(), 300)
+  }
+
+  async function discard() {
+    const day = activeDay.value
+    if (!draft.value || saving.value) return
+    const previous = draft.value
+    savingDay.value = day
+    actionError.value = null
+    await flushDraft()
+    try {
+      await writeJournalDraft(day, undefined)
+      if (drafts.value[day] === previous) delete drafts.value[day]
+      delete draftStatus.value[day]
+    } catch (e) {
+      if (activeDay.value === day) actionError.value = e instanceof Error ? e.message : '未能丢弃草稿'
+    } finally {
+      savingDay.value = ''
+    }
+  }
+
+  async function save(day: string, content: string, mood: string | null): Promise<boolean> {
+    if (saving.value) return false
+    const expected = activeDay.value === day ? activeEntry.value?.updated_at ?? null : undefined
+    const snapshot = drafts.value[day]
+    savingDay.value = day
+    actionError.value = null
+    void flushDraft()
+    let success = false
+    writes = writes.then(async () => {
+      try {
+        const entry = await upsertJournalDay(day, { content, mood, expected_updated_at: expected })
+        if (!activeDay.value || activeDay.value === day) {
+          ++dayRequest
+          loadingDay.value = false
+          activeDay.value = day
+          activeEntry.value = entry
+        }
+        if (snapshot === drafts.value[day]) {
+          delete drafts.value[day]
+          delete draftStatus.value[day]
+        } else if (drafts.value[day]) {
+          drafts.value[day].base_updated_at = entry.updated_at
+        }
+        ++listRequest
+        loading.value = false
+        entries.value = [entry, ...(entries.value ?? []).filter(e => e.date !== day)]
+          .sort((a, b) => b.date.localeCompare(a.date))
+        success = true
       } catch (e) {
-        this.error = e instanceof Error ? e.message : '日记列表加载失败'
+        if (activeDay.value && activeDay.value !== day) return
+        if (e instanceof HttpError && e.status === 409) await openDay(day)
+        actionError.value = e instanceof Error ? e.message : '日记保存失败'
       } finally {
-        this.loading = false
+        savingDay.value = ''
       }
-    },
+    })
+    await writes
+    return success
+  }
 
-    /** 选中某日（编辑器载入该日条目；无条目 = 空白可写）。 */
-    async openDay(day?: string): Promise<void> {
-      const d = day ?? (this.activeDay || toIsoDate(new Date()))
-      this.activeDay = d
-      this.loadingDay = true
-      this.actionError = null
-      const blank: JournalEntry = { id: 0, date: d, content: '', mood: null, created_at: '', updated_at: '' }
-      try {
-        // 当天没有日记时返回 null，视图显示可编辑的空白条目。
-        this.activeEntry = (await getJournalDay(d)) ?? blank
-      } catch (e) {
-        // 请求失败同样给空白可写条目而非报错卡死编辑器
-        this.activeEntry = blank
-        if (e instanceof Error) this.actionError = `当日日记读取失败：${e.message}`
-      } finally {
-        this.loadingDay = false
+  async function remove(day: string): Promise<boolean> {
+    if (saving.value) return false
+    savingDay.value = day
+    actionError.value = null
+    try {
+      await deleteJournalDay(day, activeDay.value === day ? activeEntry.value?.updated_at : undefined)
+      ++listRequest
+      loading.value = false
+      entries.value = (entries.value ?? []).filter(e => e.date !== day)
+      if (activeDay.value === day) {
+        ++dayRequest
+        loadingDay.value = false
+        activeEntry.value = null
       }
-    },
-
-    /** 保存（upsert）。成功后同步历史列表（无则头部插入，有则原位更新）。 */
-    async save(day: string, content: string, mood: string | null): Promise<boolean> {
-      this.saving = true
-      this.actionError = null
-      try {
-        const entry = await upsertJournalDay(day, { content, mood })
-        this.activeEntry = entry
-        const list = this.entries ?? []
-        const idx = list.findIndex((e) => e.date === day)
-        if (idx >= 0) list.splice(idx, 1, entry)
-        else list.unshift(entry)
-        this.entries = [...list]
-        this.lastRefreshedAt = Date.now()
-        return true
-      } catch (e) {
-        this.actionError = e instanceof Error ? e.message : '日记保存失败'
-        return false
-      } finally {
-        this.saving = false
+      return true
+    } catch (e) {
+      if (activeDay.value === day) {
+        if (e instanceof HttpError && e.status === 409) await openDay(day)
+        actionError.value = e instanceof Error ? e.message : '日记删除失败'
       }
-    },
+      return false
+    } finally {
+      savingDay.value = ''
+    }
+  }
 
-    async remove(day: string): Promise<boolean> {
-      this.actionError = null
-      try {
-        await deleteJournalDay(day)
-        this.entries = (this.entries ?? []).filter((e) => e.date !== day)
-        if (this.activeDay === day) this.activeEntry = null
-        return true
-      } catch (e) {
-        this.actionError = e instanceof Error ? e.message : '日记删除失败'
-        return false
-      }
-    },
+  async function refreshAll() {
+    await Promise.all([entries.value && load(), activeDay.value && openDay(activeDay.value, !readError.value && !loadingDay.value)])
+  }
 
-    /** run done 后由壳层调用：只刷已加载过的数据。 */
-    async refreshAll(): Promise<void> {
-      if (this.entries === null && !this.activeDay) return
-      const tasks: Promise<void>[] = []
-      if (this.entries !== null) tasks.push(this.load())
-      if (this.activeDay) tasks.push(this.openDay(this.activeDay))
-      await Promise.all(tasks)
-    },
-  },
+  return {
+    entries, activeDay, activeEntry, drafts, draft, draftStatus, changedElsewhere, hasMore,
+    loading, loadingDay, saving, error, readError, actionError,
+    load, openDay, edit, flushDraft, save, discard, remove, refreshAll,
+  }
 })

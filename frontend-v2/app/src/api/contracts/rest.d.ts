@@ -586,6 +586,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/journal/drafts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Drafts */
+        get: operations["list_drafts_api_journal_drafts_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/journal/drafts/{day}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Put Draft */
+        put: operations["put_draft_api_journal_drafts__day__put"];
+        post?: never;
+        /** Delete Draft */
+        delete: operations["delete_draft_api_journal_drafts__day__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/journal/today": {
         parameters: {
             query?: never;
@@ -3944,6 +3979,43 @@ export interface components {
             /** Version */
             version: number;
         };
+        /** EventCreate */
+        EventCreate: {
+            /** Title */
+            title: string;
+            /**
+             * Date
+             * Format: date
+             */
+            date: string;
+            /** Start Time */
+            start_time?: string | null;
+            /** End Time */
+            end_time?: string | null;
+            /**
+             * Location
+             * @default
+             */
+            location?: string;
+            /**
+             * Category
+             * @default general
+             */
+            category?: string;
+            /** Recur Rrule */
+            recur_rrule?: string | null;
+            /** Repeat Note */
+            repeat_note?: string | null;
+            /**
+             * Notes
+             * @default
+             */
+            notes?: string;
+            /** Remind Offsets */
+            remind_offsets?: number[];
+            /** Reminder Time */
+            reminder_time?: string | null;
+        };
         /**
          * EventDetailOut
          * @description 独立日程详情：date 为 ISO 字符串（与既有消费面一致）；repeat_note 透出。
@@ -4568,6 +4640,29 @@ export interface components {
              */
             updated_at: string;
         };
+        /** JournalDraftInput */
+        JournalDraftInput: {
+            /** Content */
+            content: string;
+            /** Mood */
+            mood: string | null;
+            /** Base Updated At */
+            base_updated_at: string | null;
+        };
+        /** JournalDraftOut */
+        JournalDraftOut: {
+            /** Content */
+            content: string;
+            /** Mood */
+            mood: string | null;
+            /** Base Updated At */
+            base_updated_at: string | null;
+            /**
+             * Date
+             * Format: date
+             */
+            date: string;
+        };
         /** JournalEntryOut */
         JournalEntryOut: {
             /** Id */
@@ -4598,6 +4693,8 @@ export interface components {
             content?: string;
             /** Mood */
             mood?: string | null;
+            /** Expected Updated At */
+            expected_updated_at?: string | null;
         };
         /** KeyResultCreate */
         KeyResultCreate: {
@@ -7569,9 +7666,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["EventCreate"];
             };
         };
         responses: {
@@ -8352,6 +8447,88 @@ export interface operations {
             };
         };
     };
+    list_drafts_api_journal_drafts_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JournalDraftOut"][];
+                };
+            };
+        };
+    };
+    put_draft_api_journal_drafts__day__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                day: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JournalDraftInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_draft_api_journal_drafts__day__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                day: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     today_entry_api_journal_today_get: {
         parameters: {
             query?: never;
@@ -8471,7 +8648,9 @@ export interface operations {
     };
     delete_entry_api_journal__day__delete: {
         parameters: {
-            query?: never;
+            query?: {
+                expected_updated_at?: string | null;
+            };
             header?: never;
             path: {
                 day: string;
