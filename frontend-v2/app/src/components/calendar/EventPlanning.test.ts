@@ -65,6 +65,60 @@ async function editor(event: api.EventDetail | null = null, viewed = event?.date
 }
 
 describe('日历上创建与修改日程', () => {
+  it('重复次数和提醒分钟独立，保存提醒也收下尚未点添加的分钟数', async () => {
+    const event = { ...row, recur_rrule:'FREQ=WEEKLY;COUNT=4', remind_offsets:[30] }
+    vi.mocked(api.updateEvent).mockResolvedValue({ ...event, remind_offsets:[30,85] })
+    await editor(event)
+    el('.reminder-editor').closest('details')!.open = true
+    await input('.custom-reminder input','85')
+    el('#event-reminder-save').click()
+    expect(api.updateEvent).toHaveBeenCalledWith(8, { remind_offsets:[30,85], reminder_time:null })
+    await vi.waitFor(() => expect(text()).toContain('日程提醒已保存'))
+    expect(el<HTMLInputElement>('#event-repeat-count').value).toBe('4')
+    expect(el<HTMLInputElement>('.custom-reminder input').value).toBe('')
+    el('input[value="85"]').click()
+    await nextTick()
+    expect(text()).not.toContain('日程提醒已保存')
+  })
+  it('刚刚保存后的修改或关闭提醒清除旧回执，重复添加同一提前量不叠加', async () => {
+    await editor(row)
+    el('#event-reminder-save').click()
+    await vi.waitFor(() => expect(text()).toContain('日程提醒已保存'))
+    await input('.custom-reminder input','15')
+    expect(text()).not.toContain('日程提醒已保存')
+    el('#event-reminder-save').click()
+    expect(api.updateEvent).toHaveBeenLastCalledWith(8, { remind_offsets:[15], reminder_time:null })
+    await vi.waitFor(() => expect(text()).toContain('日程提醒已保存'))
+    el('.custom-reminder button:last-child').click()
+    await nextTick()
+    expect(text()).not.toContain('日程提醒已保存')
+    el('#event-reminder-save').click()
+    expect(api.updateEvent).toHaveBeenLastCalledWith(8, { remind_offsets:[], reminder_time:null })
+  })
+  it('全天新日程输入自定义分钟时就展示必填时刻，填写后可直接保存', async () => {
+    await editor()
+    await input('#event-edit-start','')
+    await input('#event-edit-end','')
+    await input('.custom-reminder input','0')
+    expect(el<HTMLFormElement>('.event-editor').checkValidity()).toBe(false)
+    await input('[aria-label="全天日程提醒时间"]','09:00')
+    el('#event-edit-save').click()
+    expect(api.createEvent).toHaveBeenCalledWith(expect.objectContaining({
+      remind_offsets:[0], reminder_time:'09:00', start_time:null,
+    }))
+  })
+  it('已有八个日程提醒时保留用户输入，移除一项后可再保存', async () => {
+    await editor({ ...row, remind_offsets:[0,1,2,3,4,5,6,7] })
+    await input('.custom-reminder input','42')
+    el('#event-reminder-save').click()
+    await nextTick()
+    expect(api.updateEvent).not.toHaveBeenCalled()
+    expect(text()).toContain('最多设置 8 个提醒时间')
+    el('input[value="6"]').click()
+    await nextTick()
+    el('#event-reminder-save').click()
+    expect(api.updateEvent).toHaveBeenCalledWith(8, { remind_offsets:[0,1,2,3,4,5,7,42], reminder_time:null })
+  })
   it('单次日程沿用原请求，不写入重复规则', async () => {
     await editor()
     el('#event-edit-save').click()

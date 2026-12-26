@@ -15,6 +15,7 @@ const error = ref('')
 const notice = ref('')
 const editing = ref<InboxItem | null>(null)
 const formOpen = ref(false)
+const fields = ref<InstanceType<typeof InboxDraftFields>>()
 const proposal = ref<InboxProposal>({ kind: 'task', data: { title: '', priority: 'medium' } })
 const source = ref('')
 const uncertainty = ref('')
@@ -56,7 +57,7 @@ async function edit(row: InboxItem) {
   finally { busy.value = false }
 }
 async function save() {
-  if (busy.value) return
+  if (busy.value || fields.value?.commitPending() === false) return
   busy.value = true; error.value = ''; notice.value = ''
   try {
     if (editing.value) await reviseInbox(editing.value.id, {
@@ -101,7 +102,7 @@ onUnmounted(() => { generation++; window.removeEventListener('focus', load) })
       <div class="row-head"><h2>{{ editing ? '核对与修正' : '整理一条材料' }}</h2><button type="button" @click="formOpen = false" :disabled="busy">取消</button></div>
       <label>整理为<select :value="proposal.kind" @change="chooseKind(($event.target as HTMLSelectElement).value as InboxProposal['kind'])"><option value="task">待办</option><option value="event">日程</option><option value="ledger">收支</option></select></label>
       <label>原文依据<textarea v-model="source" rows="3" required maxlength="8000" :readonly="!!editing" placeholder="粘贴通知、收据或你的原始想法"></textarea></label>
-      <InboxDraftFields v-model="proposal" />
+      <InboxDraftFields :key="editing?.id ?? token" ref="fields" v-model="proposal" />
       <label>待澄清的问题<textarea v-model="uncertainty" rows="2" maxlength="2000" placeholder="还有哪些信息不确定？解决后清空，即可确认落实。"></textarea></label>
       <p class="hint">请按原文或你确认的信息修正。候选仍有疑问时，系统会暂停落实。</p>
       <button class="primary" :disabled="busy">{{ busy ? '保存中…' : editing?.status === 'rejected' ? '保存并放回待确认' : '保存候选' }}</button>

@@ -33,8 +33,19 @@ async function run({mainWindow,getJson,qa,mode}) {
   assert.match(await js(`document.querySelector('[aria-label="事件详情"] .event-overview dd').textContent`),/1 月 15 日/)
   await click('[aria-label="事件详情"] input[type="checkbox"][value="30"]');await save()
   assert.deepEqual((await getJson(`/api/schedule/events/${series.id}`)).remind_offsets,[30])
-  await js(`(()=>{const e=document.querySelector('[aria-label="事件详情"] input[type="number"]');e.value='90';e.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('[aria-label="事件详情"] .custom-reminder button').click()})()`)
+  const enterMinutes = async minutes => {
+    await js(`(()=>{const e=document.querySelector('form.reminder-editor .custom-reminder input');e.value='${minutes}';e.dispatchEvent(new Event('input',{bubbles:true}))})()`)
+    await wait(`!document.querySelector('form.reminder-editor [role="status"]') && !document.querySelector('form.reminder-editor .custom-reminder button').disabled`)
+  }
+  await enterMinutes(90)
+  await click('form.reminder-editor .custom-reminder button')
   await save();assert.deepEqual((await getJson(`/api/schedule/events/${series.id}`)).remind_offsets,[30,90])
+  await enterMinutes(85)
+  await save()
+  const updated=await getJson(`/api/schedule/events/${series.id}`)
+  assert.deepEqual(updated.remind_offsets,[30,85,90])
+  assert.equal(updated.recur_rrule,series.recur_rrule)
+  assert.equal(await js("document.getElementById('event-repeat-count').value"),'4')
   await js(`document.documentElement.dataset.theme='light'`);await delay(250)
   fs.writeFileSync(path.join(qa,'event-reminders-light.png'),(await mainWindow.webContents.capturePage()).toPNG())
   await js(`document.documentElement.dataset.theme='dark'`);await delay(250)
@@ -65,7 +76,7 @@ async function run({mainWindow,getJson,qa,mode}) {
   assert.equal(await js(`location.hash`),`#/calendar?date=${current.date}&event=${due.id}`)
   assert((await getJson('/api/notifications')).find(n=>n.id===notification.id).read_at)
   fs.writeFileSync(path.join(qa,'event-ui.json'),JSON.stringify({passed:true,seriesId:series.id,allDayId:allDay.id,
-    checks:['occurrence date shown','advance reminders save','custom minutes save','clear all reminders','explicit all-day clock','real scheduler notification','notification link opens event and marks read','light dark narrow views']}))
+    checks:['occurrence date shown','advance reminders save','custom minutes save','direct save preserves repeat count','clear all reminders','explicit all-day clock','real scheduler notification','notification link opens event and marks read','light dark narrow views']}))
   console.log('EVENT_UI_PASS')
 }
 module.exports={run}

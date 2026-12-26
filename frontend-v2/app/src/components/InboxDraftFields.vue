@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import ReminderFields from './calendar/ReminderFields.vue'
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import type { InboxProposal } from '../api/inbox'
 import { currencies } from '../api/ledger'
 const proposal = defineModel<InboxProposal>({ required: true })
+const reminderFields = ref<InstanceType<typeof ReminderFields>>()
+defineExpose({ commitPending: () => reminderFields.value?.commitPending() ?? true })
 const dueDate = computed({
   get: () => proposal.value.kind === 'task' ? proposal.value.data.due_date?.slice(0, 10) ?? '' : '',
   set: value => { if (proposal.value.kind === 'task') proposal.value.data.due_date = value ? `${value}T00:00:00` : null },
@@ -24,7 +26,7 @@ const dueDate = computed({
       <label>地点<input v-model="proposal.data.location" placeholder="可留空"></label>
       <label>开始时间<input type="time" :value="proposal.data.start_time ?? ''" @input="proposal.data.start_time = ($event.target as HTMLInputElement).value || null"></label>
       <label>结束时间<input type="time" :value="proposal.data.end_time ?? ''" @input="proposal.data.end_time = ($event.target as HTMLInputElement).value || null"></label>
-      <ReminderFields class="wide" v-model:offsets="proposal.data.remind_offsets" v-model:reminder-time="proposal.data.reminder_time" :start-time="proposal.data.start_time" />
+      <ReminderFields ref="reminderFields" class="wide" v-model:offsets="proposal.data.remind_offsets" v-model:reminder-time="proposal.data.reminder_time" :start-time="proposal.data.start_time" />
       <p class="wide hint">起止时间均留空表示全天；跨天事项请分日整理。</p>
     </template>
     <template v-else>

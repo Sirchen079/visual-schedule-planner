@@ -112,6 +112,7 @@ async function saveEvent(): Promise<void> {
   const values = { ...form, title:form.title.trim(), start_time:form.start_time || null, end_time:form.end_time || null, reminder_time:form.reminder_time || null }
   const revision = seq
   if (creating.value) {
+    if (!reminderFields.value?.commitPending()) return
     saving.value = true
     try {
       const created = await createEvent({ ...values, ...(rule.value ? { recur_rrule: rule.value } : {}), remind_offsets: reminderOffsets.value,
@@ -166,16 +167,24 @@ const error = ref<string | null>(null)
 /** 请求序号：竞态时只采纳最后一次请求的结果 */
 let seq = 0
 const reminderOffsets = ref<number[]>([])
+const reminderFields = ref<InstanceType<typeof ReminderFields>>()
 const reminderTime = ref<string | null>(null)
 const saving = ref(false)
 const reminderError = ref('')
 const reminderNotice = ref('')
+function reminderChanged() {
+  reminderNotice.value = ''
+  reminderError.value = ''
+}
 async function saveReminders(): Promise<void> {
-  if (!detail.value || saving.value) return
+  if (!detail.value || saving.value || !reminderFields.value?.commitPending()) return
   const id = detail.value.id, revision = seq
   saving.value = true; reminderError.value = ''; reminderNotice.value = ''
   try {
-    const updated = await updateEvent(id, { remind_offsets: [...reminderOffsets.value], reminder_time: reminderTime.value || null })
+    const updated = await updateEvent(id, {
+      remind_offsets: [...reminderOffsets.value],
+      reminder_time: !detail.value.start_time && reminderOffsets.value.length ? reminderTime.value : null,
+    })
     void schedule.refreshAll()
     if (revision !== seq || props.eventId !== id) return
     detail.value = updated
@@ -312,7 +321,7 @@ const isRecurring = computed(
               <p class="edit-hint">时间都留空表示全天，也可只填写开始时间。</p>
               <details v-if="creating" class="reminder-editor detail-section" @toggle="sectionChanged">
                 <summary>提醒设置 <span>{{ reminderOffsets.length ? '已选 ' + reminderOffsets.length + ' 项' : '可选' }}</span></summary>
-                <ReminderFields v-model:offsets="reminderOffsets" v-model:reminder-time="reminderTime" :start-time="form.start_time" :disabled="saving" />
+                <ReminderFields ref="reminderFields" v-model:offsets="reminderOffsets" v-model:reminder-time="reminderTime" :start-time="form.start_time" :disabled="saving" />
               </details>
               <template v-if="canRepeat">
                 <div class="repeat-row">
@@ -364,8 +373,9 @@ const isRecurring = computed(
           </details>
           <template v-if="detail">
           <details class="detail-section" @toggle="sectionChanged"><summary>提醒设置 <span>{{ detail.remind_offsets?.length ? '已开启' : '未开启' }}</span></summary>
-          <form class="reminder-editor" @submit.prevent="saveReminders">
-            <ReminderFields v-model:offsets="reminderOffsets" v-model:reminder-time="reminderTime" :start-time="detail.start_time" :disabled="saving" />
+          <form class="reminder-editor" @submit.prevent="saveReminders" @input="reminderChanged">
+            <ReminderFields ref="reminderFields" v-model:offsets="reminderOffsets" v-model:reminder-time="reminderTime"
+              :start-time="detail.start_time" :disabled="saving" @update:offsets="reminderChanged" />
             <p v-if="isRecurring" class="reminder-status">这里的提醒设置适用于整个重复日程系列。</p>
             <p v-if="reminderError" class="reminder-status" role="alert">{{ reminderError }}</p>
             <p v-if="reminderNotice" class="reminder-status" role="status">{{ reminderNotice }}</p>

@@ -15,6 +15,7 @@ const error = ref('')
 const saving = ref(false)
 const tagName = ref('')
 const tagInput = ref<HTMLInputElement>()
+const reminderFields = ref<InstanceType<typeof ReminderFields>>()
 const initialPeriod = taskPeriod(task)
 const period = ref<TaskPeriod>(initialPeriod)
 const form = reactive({
@@ -35,7 +36,7 @@ const needsTime = computed(() => offsets.value.length > 0 && (remindersChanged.v
   form.due_date !== task.due_date?.slice(0, 10)))
 
 async function save() {
-  if (saving.value || !form.title.trim()) return
+  if (saving.value || !form.title.trim() || reminderFields.value?.commitPending() === false) return
   const patch: TaskUpdateInput = {}
   if (form.title.trim() !== task.title) patch.title = form.title.trim()
   if (form.notes !== task.notes) patch.notes = form.notes
@@ -105,7 +106,7 @@ async function save() {
       <details v-if="form.due_date" class="reminders" :open="!!task.remind_offsets.length">
         <summary>截止提醒 <span>{{ offsets.length ? '已选 ' + offsets.length + ' 项' : '未开启' }}</span></summary>
         <p v-if="!form.due_time" class="hint">设置新提醒时，请填写截止时间。</p>
-        <ReminderFields v-if="form.due_time || offsets.length" v-model:offsets="form.offsets" task />
+        <ReminderFields v-if="form.due_time || offsets.length" ref="reminderFields" v-model:offsets="form.offsets" task />
       </details>
       <div class="tags">
         <div class="tag-row">

@@ -16,6 +16,7 @@ const dueDate = ref('')
 const dueTime = ref('')
 const offsets = ref<number[]>([])
 const reminders = ref(false)
+const reminderFields = ref<InstanceType<typeof ReminderFields>>()
 const priority = ref<TaskPriority>('medium')
 const period = ref<TaskPeriod>('none')
 const submitting = ref(false)
@@ -42,6 +43,10 @@ function cancel() {
 async function submit() {
   const name = title.value.trim()
   if (!name || submitting.value || composing.value) return
+  if (reminderFields.value?.commitPending() === false) {
+    reminders.value = true
+    return
+  }
   submitting.value = true
   const date = props.today ? toIsoDate(new Date()) : dueDate.value
   const task = await tasks.create({
@@ -85,9 +90,9 @@ async function submit() {
     </button>
     <button type="button" class="cancel" :disabled="submitting" @click="cancel">取消</button>
     <p v-if="(today || dueDate) && period !== 'none'" class="repeat-info">完成这次任务后，按截止日期生成下一期。{{ period === 'monthly' ? '当月没有对应日期时，改用月末。' : '' }}</p>
-    <div v-if="(today || dueDate) && reminders" class="remind-editor">
+    <div v-if="today || dueDate" v-show="reminders" class="remind-editor">
       <span v-if="!dueTime">{{ offsets.length ? '请补上截止时间，或关闭提醒。' : '先填写截止时间，再选择提醒。' }}</span>
-      <ReminderFields v-if="dueTime || offsets.length" v-model:offsets="offsets" task :disabled="submitting" />
+      <ReminderFields v-if="dueTime || offsets.length" ref="reminderFields" v-model:offsets="offsets" task :disabled="submitting" />
     </div>
   </form>
 </template>

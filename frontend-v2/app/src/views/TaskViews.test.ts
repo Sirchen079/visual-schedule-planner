@@ -7,6 +7,8 @@ import BoardView from './BoardView.vue'
 import TimelineView from './TimelineView.vue'
 import TrashView from './TrashView.vue'
 import TodayView from './TodayView.vue'
+import InboxView from './InboxView.vue'
+import * as inbox from '../api/inbox'
 import { useScheduleStore } from '../stores/schedule'
 import * as taskApi from '../api/tasks'
 import * as files from '../api/files'
@@ -80,6 +82,34 @@ afterEach(() => {
   app?.unmount()
   vi.restoreAllMocks()
   document.body.innerHTML = ''
+})
+
+describe('收件箱的日程提醒', () => {
+  it('自定义分钟与全天时刻随候选保存，仍需用户确认才落实', async () => {
+    vi.spyOn(inbox, 'listInbox').mockResolvedValue({ items:[], total:0 })
+    const capture = vi.spyOn(inbox, 'captureInbox').mockResolvedValue([])
+    const apply = vi.spyOn(inbox, 'applyInbox')
+    await mount(InboxView)
+    await click('＋ 手动整理')
+    const input = async (selector:string, value:string) => {
+      const node = field<HTMLInputElement>('.editor ' + selector)
+      node.value = value
+      node.dispatchEvent(new Event(node.tagName === 'SELECT' ? 'change' : 'input', { bubbles:true }))
+      await nextTick()
+    }
+    await input('select', 'event')
+    await input('textarea', '周五系统维护，提前一小时十五分钟通知')
+    await input('.draft-fields input[required]', '系统维护')
+    await input('input[type=date]', tomorrow)
+    await input('.custom-reminder input', '75')
+    await input('[aria-label="全天日程提醒时间"]', '10:00')
+    await click('保存候选')
+    expect(capture).toHaveBeenCalledOnce()
+    expect(capture.mock.calls[0][0].items[0].proposal).toMatchObject({
+      kind:'event', data:{ date:tomorrow, title:'系统维护', remind_offsets:[75], reminder_time:'10:00' },
+    })
+    expect(apply).not.toHaveBeenCalled()
+  })
 })
 
 describe('今日任务', () => {

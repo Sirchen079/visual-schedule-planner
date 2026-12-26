@@ -7,6 +7,7 @@ const maxMinutes = computed(() => props.task ? 525600 : 10080)
 const offsets = defineModel<number[] | undefined>('offsets', { default: () => [] })
 const reminderTime = defineModel<string | null | undefined>('reminderTime', { default: null })
 const custom = ref<string | number>('')
+const pending = computed(() => String(custom.value).trim() !== '')
 const error = ref('')
 const selected = computed(() => offsets.value ?? [])
 const options = computed(() => [...new Set([0, 5, 15, 30, 60, 1440, ...selected.value])].sort((a, b) => a - b))
@@ -31,6 +32,12 @@ function addCustom(): void {
   if (!selected.value.includes(value)) toggle(value)
   if (!error.value) custom.value = ''
 }
+function commitPending(): boolean {
+  if (!pending.value) return true
+  addCustom()
+  return !error.value
+}
+defineExpose({ commitPending })
 </script>
 
 <template>
@@ -43,15 +50,17 @@ function addCustom(): void {
       </label>
     </div>
     <div class="custom-reminder">
-      <label>自定义提前分钟<input v-model="custom" type="number" min="0" :max="maxMinutes" step="1" placeholder="例如 90" @keydown.enter.prevent="addCustom" /></label>
-      <button type="button" @click="addCustom">添加</button>
-      <button v-if="selected.length" type="button" @click="offsets = []; error = ''; custom = ''">关闭提醒</button>
+      <label>自定义提前分钟<input v-model="custom" type="number" min="0" :max="maxMinutes" step="1" placeholder="例如 90"
+        @input="error = ''" @keydown.enter.prevent="addCustom" /></label>
+      <button type="button" :disabled="!pending" @click="addCustom">添加</button>
+      <button v-if="selected.length || pending" type="button" @click="offsets = []; error = ''; custom = ''">关闭提醒</button>
     </div>
-    <label v-if="!task && !startTime && selected.length" class="day-clock">全天日程的提醒时间
+    <label v-if="!task && !startTime && (selected.length || pending)" class="day-clock">全天日程的提醒时间
       <input type="time" :value="reminderTime ?? ''" required aria-label="全天日程提醒时间" @input="reminderTime = ($event.target as HTMLInputElement).value || null" />
     </label>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
-    <p v-if="task" class="hint">应用运行时按截止时间提醒。调整排期不会改变提醒时间。</p>
+    <p v-if="pending" class="hint">保存时会包含这次输入。要设置多个时间，可先点“添加”。</p>
+    <p v-else-if="task" class="hint">应用运行时按截止时间提醒。调整排期不会改变提醒时间。</p>
     <p v-else class="hint">{{ selected.length ? '提前时间以日程开始时刻为准，全天日程以所填时间为准。' : '未设置提醒。选择时间后保存即可开启。' }}应用运行时提醒，重新打开会补发最近漏过的提醒。</p>
   </fieldset>
 </template>
@@ -68,7 +77,8 @@ input[type=checkbox] { width:auto; accent-color:var(--amber); }
 .custom-reminder input { width:130px; }
 input[type=number],input[type=time] { padding:6px 8px; color:var(--ink); background:var(--bg-app); border:1px solid var(--line-2); border-radius:6px; font:inherit; }
 button { padding:6px 9px; border:1px solid var(--line-2); border-radius:6px; font-size:12px; }
-button:hover { border-color:var(--amber); }
+button:not(:disabled):hover { border-color:var(--amber); }
+button:disabled { opacity:.55; cursor:default; }
 .hint,.error { margin:8px 0 0; color:var(--ink-3); font-size:11px; line-height:1.7; }
 .error { color:var(--amber); }
 input:focus-visible,button:focus-visible { outline:2px solid var(--amber); outline-offset:2px; }
