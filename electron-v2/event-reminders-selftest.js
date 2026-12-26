@@ -6,8 +6,17 @@ async function run({mainWindow,getJson,qa,mode}) {
   async function wait(code){for(let i=0;i<180;i++){if(await js(code))return;await delay(100)}throw Error('Event QA timeout: '+code)}
   const click=async selector=>{await js(`document.querySelector(${JSON.stringify(selector)}).click()`);await delay(150)}
   const request=(url,body)=>js(`fetch(${JSON.stringify(url)},{method:'POST',headers:{'Content-Type':'application/json'},body:${JSON.stringify(JSON.stringify(body))}}).then(async r=>{if(!r.ok)throw Error(await r.text());return r.json()})`)
-  async function open(id,day){await js(`location.hash=${JSON.stringify(`/calendar?date=${day}&event=${id}`)}`);await wait(`!!document.getElementById('event-reminder-save')&&document.querySelector('[aria-label="事件详情"] .foot').textContent.includes(${JSON.stringify('#'+id)})`)}
-  async function save(){await click('#event-reminder-save');await wait(`document.querySelector('[aria-label="事件详情"] [role="status"]')?.textContent.includes('已')`)}
+  async function open(id, day) {
+    const event = await getJson(`/api/schedule/events/${id}`)
+    await js(`location.hash=${JSON.stringify(`/calendar?date=${day}&event=${id}`)}`)
+    await wait(`document.querySelector('[aria-label="事件详情"] .title')?.textContent === ${JSON.stringify(event.title)}`)
+    await click('[aria-label="事件详情"] details:has(> form.reminder-editor) > summary')
+    await wait("!!document.getElementById('event-reminder-save')?.getClientRects().length")
+  }
+  async function save() {
+    await click('#event-reminder-save')
+    await wait(`document.querySelector('.reminder-editor [role="status"]')?.textContent.includes('已')`)
+  }
   if(mode==='check') {
     const saved=JSON.parse(fs.readFileSync(path.join(qa,'event-ui.json'),'utf8'))
     assert.deepEqual((await getJson(`/api/schedule/events/${saved.seriesId}`)).remind_offsets,[])
@@ -21,7 +30,7 @@ async function run({mainWindow,getJson,qa,mode}) {
   mainWindow.setSize(1450,1000)
   const series=await request('/api/schedule/events',{title:'每周项目会',date:'2032-01-08',start_time:'15:00',end_time:'16:00',recur_rrule:'FREQ=WEEKLY;COUNT=4'})
   await open(series.id,'2032-01-15')
-  assert.match(await js(`document.querySelector('[aria-label="事件详情"] .strong').textContent`),/1 月 15 日/)
+  assert.match(await js(`document.querySelector('[aria-label="事件详情"] .event-overview dd').textContent`),/1 月 15 日/)
   await click('[aria-label="事件详情"] input[type="checkbox"][value="30"]');await save()
   assert.deepEqual((await getJson(`/api/schedule/events/${series.id}`)).remind_offsets,[30])
   await js(`(()=>{const e=document.querySelector('[aria-label="事件详情"] input[type="number"]');e.value='90';e.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('[aria-label="事件详情"] .custom-reminder button').click()})()`)
@@ -36,8 +45,8 @@ async function run({mainWindow,getJson,qa,mode}) {
   const allDay=await request('/api/schedule/events',{title:'全天活动',date:'2032-01-16'})
   await request('/api/schedule/events',{title:'清晨出发',date:'2032-01-16',start_time:'06:00',end_time:'07:00'})
   await open(allDay.id,'2032-01-16');await click('[aria-label="事件详情"] input[type="checkbox"][value="0"]')
-  await wait(`document.querySelector('.other-events')?.textContent.includes('清晨出发')&&document.querySelector('.other-events')?.textContent.includes('全天活动')`)
-  assert.equal(await js(`document.querySelector('[aria-label="事件详情"] form').checkValidity()`),false)
+  await wait(`document.querySelector('.agenda-extras .extras-list')?.textContent.includes('清晨出发')&&document.querySelector('.agenda-extras .extras-list')?.textContent.includes('全天活动')`)
+  assert.equal(await js(`document.querySelector('[aria-label="事件详情"] form.reminder-editor').checkValidity()`),false)
   await js(`(()=>{const e=document.querySelector('[aria-label="全天日程提醒时间"]');e.value='09:00';e.dispatchEvent(new Event('input',{bubbles:true}))})()`)
   await save();assert.equal((await getJson(`/api/schedule/events/${allDay.id}`)).reminder_time,'09:00')
   mainWindow.setSize(990,850);await delay(250)
