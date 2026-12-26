@@ -5,8 +5,8 @@ from sqlalchemy.orm import Session
 from zhishi.domain import settingsvc
 from zhishi.domain.schedule import conflicts as cf
 from zhishi.domain.schedule import service
-from zhishi.domain.schedule.schemas import (EventCreate, EventUpdate, ScheduleEntryCreate,
-                                            ScheduleEntryUpdate)
+from zhishi.domain.schedule.schemas import (EventCreate, EventUpdate, ScheduledTaskCreate,
+                                            ScheduleEntryCreate, ScheduleEntryUpdate)
 from zhishi.server.deps import get_db
 
 router = APIRouter(prefix="/api/schedule", tags=["schedule"])
@@ -75,7 +75,7 @@ class MonthDayOut(BaseModel):
 
 
 class RangeDayLoad(BaseModel):
-    """range 是任务负载视图（不含独立日程）：日期键 → 当日排期明细与预估总时长。"""
+    """当日排期明细与任务总分钟数。优先使用排定时长，起止时间不完整时用预估。"""
     items: list[RangeTaskItem]
     estimated_minutes: int
 
@@ -113,6 +113,18 @@ class ConflictOut(BaseModel):
     items: list[ConflictItemOut]
 
 
+class BusySlotOut(BaseModel):
+    date: date
+    title: str
+    start_time: str
+    end_time: str
+
+
+class SeriesPreviewOut(BaseModel):
+    dates: list[date]
+    busy: list[BusySlotOut]
+
+
 class FreeSlotOut(BaseModel):
     start: str
     end: str
@@ -147,23 +159,43 @@ def task_entries(task_id: int, db: Session = Depends(get_db)):
         raise HTTPException(404, "任务不存在")
 
 
+@router.post("/tasks", status_code=201, response_model=ScheduleEntryOut)
+def create_scheduled_task(payload: ScheduledTaskCreate, db: Session = Depends(get_db)):
+    """新建待办并返回首次排期。日期仅指计划执行日，备注仅属于本次排期。"""
+    try:
+        return _entry_dict(service.create_scheduled_task(db, payload))
+    except ValueError as ex:
+        raise HTTPException(422, str(ex))
+
+
 @router.post("/entries", status_code=201, response_model=ScheduleEntryOut)
-def create_entry(payload: ScheduleEntryCreate, db: Session = Depends(get_db)):
+def create_entry(payload: ScheduleEntryCreate, create_only: bool = False, db: Session = Depends(get_db)):
+    """create_only 用于手动新增。默认保留按任务和日期补充排期的行为。"""
+    db.connection().exec_driver_sql("BEGIN IMMEDIATE")
     try:
         e = service.assign_task_to_day(db, payload.task_id, payload.date,
                                        start_time=payload.start_time, end_time=payload.end_time,
-                                       source=payload.source, note=payload.note)
+                                       source=payload.source, note=payload.note, create_only=create_only)
     except LookupError:
         raise HTTPException(404, "任务不存在")
+    except service.EntryAlreadyExists as ex:
+        raise HTTPException(409, str(ex))
+    except ValueError as ex:
+        raise HTTPException(422, str(ex))
     return _entry_dict(e)
 
 
 @router.patch("/entries/{entry_id}", response_model=ScheduleEntryOut)
 def update_entry(entry_id: int, patch: ScheduleEntryUpdate, db: Session = Depends(get_db)):
+    db.connection().exec_driver_sql("BEGIN IMMEDIATE")
     try:
         e = service.update_entry(db, entry_id, patch)
     except LookupError:
         raise HTTPException(404, "排期不存在")
+    except service.EntryAlreadyExists as ex:
+        raise HTTPException(409, str(ex))
+    except ValueError as ex:
+        raise HTTPException(422, str(ex))
     return _entry_dict(e)
 
 
@@ -247,11 +279,22 @@ def find_conflicts(start: date, end: date, db: Session = Depends(get_db)):
     return cf.check_conflicts(db, start, end)
 
 
+@router.get("/series-preview", response_model=SeriesPreviewOut)
+def preview_series(anchor: date, rule: str, start: date, exclude_event_id: int | None = None,
+                   db: Session = Depends(get_db)):
+    """按系列原始起点展开，从查看日期起 13 周内逐次返回已占用时段。"""
+    try:
+        return cf.series_preview(db, anchor, rule, start, exclude_event_id)
+    except (ValueError, TypeError, OverflowError):
+        raise HTTPException(422, "无法预览这组重复规则，请检查日期和重复设置。")
+
+
 @router.get("/free-slots", response_model=list[FreeSlotOut])
 def free_slots(day: date = Query(alias="date"), min_minutes: int = 30,
-               db: Session = Depends(get_db)):
+               exclude_entry_id: int | None = None, db: Session = Depends(get_db)):
     working = settingsvc.working_hours(db)
-    return cf.find_free_slots(db, day, working=working, min_minutes=min_minutes)
+    return cf.find_free_slots(db, day, working=working, min_minutes=min_minutes,
+                              exclude_entry_id=exclude_entry_id)
 
 
 def _entry_dict(e):

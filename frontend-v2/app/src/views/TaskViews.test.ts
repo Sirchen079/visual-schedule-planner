@@ -1,0 +1,261 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
+import { createMemoryHistory, createRouter } from 'vue-router'
+import { createApp, nextTick, type App, type Component } from 'vue'
+import BoardView from './BoardView.vue'
+import TimelineView from './TimelineView.vue'
+import TrashView from './TrashView.vue'
+import TodayView from './TodayView.vue'
+import { useScheduleStore } from '../stores/schedule'
+import * as taskApi from '../api/tasks'
+import * as files from '../api/files'
+import * as schedule from '../api/schedule'
+import { useTasksStore } from '../stores/tasks'
+import { useSettingsStore } from '../stores/settings'
+import { useLocalClock } from '../stores/clock'
+import { useLibraryStore } from '../stores/library'
+
+const today = '2026-12-31'
+const tomorrow = '2027-01-01'
+const task: taskApi.Task = {
+  id: 7, title: '提交年报', notes: '约好 15:00 复核 <A> 组数据', priority: 'high', status: 'todo',
+  tags: ['季度 4'], due_date: today, due_time: '16:00', remind_offsets: [], estimated_minutes: 45,
+  created_at: today, updated_at: today, completed_at: null, progress: 0, start_date: null,
+  recur_rule: 'none', recur_interval: 1, recur_rrule: null,
+  subtasks: [{ id: 3, title: '联系受访人', done: false, completed_at: null, estimated_minutes: 15 }],
+}
+const file: files.LibraryFile = {
+  id: 7, original_name: '科目明细.pdf', uploaded_at: today, parse_status: 'parsed',
+  md_status: 'done', mime_type: 'application/pdf', resource_type: 'file', notes: '', size: 2048,
+  storage_path:'attachments/科目明细.pdf',
+}
+
+let app: App
+let pinia: ReturnType<typeof createPinia>
+
+async function mount(view: Component) {
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: view }] })
+  await router.push('/')
+  await router.isReady()
+  app = createApp(view)
+  app.use(pinia).use(router)
+  app.mount('#root')
+  await nextTick()
+}
+
+function field<T extends HTMLElement = HTMLElement>(selector: string) {
+  return document.querySelector<T>(selector)!
+}
+async function click(label: string, parent = 'body') {
+  const target = [...field(parent).querySelectorAll('button')].find(btn =>
+    btn.getAttribute('aria-label') === label || btn.textContent?.trim() === label)
+  expect(target, label).toBeTruthy()
+  target!.click()
+  await nextTick()
+}
+
+beforeEach(() => {
+  pinia = createPinia()
+  setActivePinia(pinia)
+  document.body.innerHTML = '<header id="head-actions"></header><div id="root"></div>'
+  useLocalClock().now = new Date(2026, 11, 31, 16, 0)
+  Object.assign(HTMLDialogElement.prototype, {
+    showModal(this: HTMLDialogElement) { this.open = true },
+    close(this: HTMLDialogElement) { this.open = false },
+  })
+  useTasksStore().items = [structuredClone(task),
+    { ...structuredClone(task), id: 8, title: '整理进度', status: 'done', subtasks: [] },
+    { ...structuredClone(task), id: 9, title: '立项', due_date: tomorrow, due_time: null, subtasks: [] },
+  ]
+  vi.spyOn(taskApi, 'listTrashTasks').mockResolvedValue([task])
+  vi.spyOn(taskApi, 'restoreTask').mockResolvedValue(task)
+  vi.spyOn(taskApi, 'purgeTask').mockResolvedValue()
+  vi.spyOn(files, 'listTrashFiles').mockResolvedValue([file])
+  vi.spyOn(files, 'purgeFile').mockResolvedValue()
+  vi.spyOn(files, 'restoreFile').mockResolvedValue(file)
+})
+
+afterEach(() => {
+  app?.unmount()
+  vi.restoreAllMocks()
+  document.body.innerHTML = ''
+})
+
+describe('今日任务', () => {
+  it('创建后显示任务名称，可直接查看任务和安排时间', async () => {
+    vi.spyOn(useScheduleStore(), 'loadToday').mockResolvedValue()
+    vi.spyOn(useTasksStore(), 'create').mockResolvedValue(task)
+    vi.spyOn(taskApi, 'getTask').mockResolvedValue(task)
+    vi.spyOn(schedule, 'getTaskEntries').mockResolvedValue([])
+    await mount(TodayView)
+    await click('新建任务')
+    const title = field<HTMLInputElement>('.title-in')
+    title.value = task.title
+    title.dispatchEvent(new Event('input',{bubbles:true}))
+    await nextTick()
+    await click('创建')
+    await vi.waitFor(() => expect(field('.created')?.textContent).toContain(task.title))
+    await click('查看任务')
+    await vi.waitFor(() => expect(field('dialog[open]')?.textContent).toContain('安排时间'))
+    expect(taskApi.getTask).toHaveBeenCalledWith(task.id)
+    expect(field('.created')).toBeNull()
+  })
+})
+
+describe('看板和时间轴', () => {
+  it('截止分钟、次日、统计筛选和完成状态同步更新', async () => {
+    await mount(BoardView)
+    await click('按日期')
+    await click('今日到期，1 项')
+    expect(field('.card-title').textContent).toBe(task.title)
+    useLocalClock().now = new Date(2026, 11, 31, 16, 1)
+    await nextTick()
+    expect(field('.card')).toBeNull()
+    await click('已逾期，1 项')
+    expect(field('.col-title').textContent).toBe('已逾期')
+    await click('清除筛选')
+    useLocalClock().now = new Date(2027, 0, 1, 2, 5)
+    await nextTick()
+    expect([...document.querySelectorAll('.col-title')].map(el => el.textContent)).toEqual(['已逾期','今天','已完成'])
+    await click('今日到期，1 项')
+    expect(field('.card-title').textContent).toBe('立项')
+  })
+
+  it('按任务状态搜索子任务、标签和备注，呈现匹配片段，清空后恢复全部', async () => {
+    await mount(BoardView)
+    await click('待办，2 项')
+    const search = field<HTMLInputElement>('.task-search')
+    for (const [text, expected] of [['联系受访', '子任务 · 联系受访人'], ['季度', '标签 · 季度 4'], ['<a>', '复核 <A>']]) {
+      search.value = text
+      search.dispatchEvent(new Event('input', { bubbles:true }))
+      await nextTick()
+      expect(field('.card-title')?.textContent).toContain(expected)
+      expect(field('.card-title mark')?.textContent?.toLowerCase()).toBe(text)
+      expect(field('.card-title a')).toBeNull()
+    }
+    await click('清除筛选')
+    expect(search.value).toBe('')
+    expect(document.querySelectorAll('.card')).toHaveLength(3)
+    expect(field('.card-title mark')).toBeNull()
+  })
+
+  it('使用实际安排的时长和设置的每日容量，日期导航可跳至末日并同步跨年', async () => {
+    useSettingsStore().settings = { daily_capacity_minutes: '120' }
+    useTasksStore().range = { [today]: { estimated_minutes: 45, items: [{
+      task_id: task.id, title: task.title, start_time: '09:00', end_time: '09:30', estimated_minutes:45,
+    }] } }
+    Object.assign(HTMLElement.prototype, { scrollIntoView: vi.fn() })
+    await mount(TimelineView)
+    const jump = '.day-jump button'
+    expect(document.querySelectorAll(jump)).toHaveLength(14)
+    expect(field(jump + ' .load-fill').style.width).toBe('25%')
+    expect(field('.tl-row .load-num').textContent).toBe('30 分')
+    await click('跳至 2027-01-13，0 项排期，0 项截止')
+    expect(field('.plan-main').title).toContain('2027-01-13')
+    expect(document.activeElement?.getAttribute('data-day')).toBe('2027-01-13')
+    useLocalClock().now = new Date(2027, 0, 1, 0, 1)
+    await nextTick()
+    expect(field('.tl-row[data-today=true]').dataset.day).toBe(tomorrow)
+    expect(field(jump + ':last-child').getAttribute('aria-label')).toContain('2027-01-14')
+    useSettingsStore().settings = { daily_capacity_minutes: '0' }
+    await nextTick()
+    expect(field('.load-bar')).toBeNull()
+  })
+
+  it('晚到的任务和排期响应不会盖掉切换日期后的数据', async () => {
+    const store = useTasksStore()
+    let oldList!: (items: taskApi.Task[]) => void
+    let oldRange!: (items: Record<string,schedule.RangeDayLoad>) => void
+    vi.spyOn(taskApi,'listTasks').mockReturnValueOnce(new Promise(r => { oldList=r })).mockResolvedValue([task])
+    const loads = vi.spyOn(schedule,'getRangeView').mockReturnValueOnce(new Promise(r => { oldRange=r }))
+      .mockResolvedValue({ [tomorrow]:{ items:[], estimated_minutes:0 } })
+    const pending = Promise.all([store.load(), store.loadRange()])
+    useLocalClock().now = new Date(2027, 0, 1)
+    await store.refreshAll()
+    oldList([])
+    oldRange({})
+    await pending
+    expect(loads).toHaveBeenLastCalledWith(tomorrow, '2027-01-14')
+    expect(store.items).toEqual([task])
+    expect(Object.keys(store.range!)).toEqual([tomorrow])
+    expect(store.loadingRange).toBe(false)
+  })
+})
+
+describe('回收站', () => {
+  it('恢复走看板撤销同一操作，列表和已加载主视图同步，成功后显示名称', async () => {
+    const store = useTasksStore()
+    store.items = []
+    const restore = vi.spyOn(store, 'restore')
+    await mount(TrashView)
+    await vi.waitFor(() => expect(field('.panel .item')).toBeTruthy())
+    await click('恢复', '.panel')
+    await vi.waitFor(() => expect(field('[role=status]')?.textContent).toContain('提交年报'))
+    expect(restore).toHaveBeenCalledWith(7)
+    expect(store.items.map(t => t.id)).toEqual([7])
+    expect(document.querySelectorAll('.panel:first-child .item')).toHaveLength(0)
+  })
+
+  it('重新进入时能看到刚删除的资料，恢复不影响同编号任务', async () => {
+    const library = useLibraryStore()
+    library.trash = []
+    library.items = []
+    await mount(TrashView)
+    await vi.waitFor(() => expect(field('.panel:last-child .item')).toBeTruthy())
+    await click('恢复', '.panel:last-child')
+    await vi.waitFor(() => expect(library.items).toEqual([file]))
+    expect(field('.panel:first-child .item')?.textContent).toContain('提交年报')
+    expect(taskApi.restoreTask).not.toHaveBeenCalled()
+  })
+
+  it('彻底删除先核对名称和范围，取消不发请求，确认后只移除对应文件', async () => {
+    await mount(TrashView)
+    await vi.waitFor(() => expect(field('.panel:last-child .item')).toBeTruthy())
+    await click('彻底删除', '.panel:first-child')
+    expect(taskApi.purgeTask).not.toHaveBeenCalled()
+    await vi.waitFor(() => expect(document.activeElement?.textContent).toBe('取消'))
+    expect(field('dialog')?.textContent).toContain(task.title)
+    expect(field('dialog')?.textContent).toContain('子任务')
+    await click('取消', 'dialog')
+    await click('彻底删除', '.panel:last-child')
+    expect(files.purgeFile).not.toHaveBeenCalled()
+    expect(field('dialog')?.textContent).toContain(file.original_name)
+    await click('确认删除', 'dialog')
+    await vi.waitFor(() => expect(files.purgeFile).toHaveBeenCalledWith(7))
+    expect(taskApi.purgeTask).not.toHaveBeenCalled()
+    expect(field('.panel:first-child .item')).toBeTruthy()
+  })
+
+  it('恢复的资料不插入无关搜索结果，恢复失败留在回收站', async () => {
+    const library = useLibraryStore()
+    library.query = '发票'
+    library.items = []
+    const list = vi.spyOn(files, 'listFiles').mockResolvedValue([])
+    vi.mocked(files.restoreFile).mockRejectedValueOnce(new Error('连接中断'))
+    await mount(TrashView)
+    await vi.waitFor(() => expect(field('.panel:last-child .item')).toBeTruthy())
+    await click('恢复', '.panel:last-child')
+    await vi.waitFor(() => expect(field('[role=alert]')?.textContent).toBe('连接中断'))
+    expect(field('.panel:last-child .item')).toBeTruthy()
+    await click('恢复', '.panel:last-child')
+    await vi.waitFor(() => expect(field('[role=status]')?.textContent).toContain('科目明细.pdf'))
+    expect(library.items).toEqual([])
+    expect(list).toHaveBeenCalledWith('发票')
+    expect(field('[role=alert]')).toBeNull()
+  })
+
+  it('彻底删除失败保留原条目，窗口内可以重试', async () => {
+    vi.mocked(taskApi.purgeTask).mockRejectedValueOnce(new Error('未能删除'))
+    await mount(TrashView)
+    await vi.waitFor(() => expect(field('.panel:first-child .item')).toBeTruthy())
+    await click('彻底删除', '.panel:first-child')
+    await click('确认删除', 'dialog')
+    await vi.waitFor(() => expect(field('dialog [role=alert]')?.textContent).toContain('未能删除'))
+    expect(field('.panel:first-child .item')).toBeTruthy()
+    await click('确认删除', 'dialog')
+    await vi.waitFor(() => expect(field('.panel:first-child .item')).toBeNull())
+    expect(taskApi.purgeTask).toHaveBeenCalledTimes(2)
+    expect(files.purgeFile).not.toHaveBeenCalled()
+  })
+})

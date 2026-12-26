@@ -1,30 +1,32 @@
 <script setup lang="ts">
 /**
  * 看板视图（/board，任务域）。
- * - 分组切换：按状态（待办/进行中/已完成三列）| 按截止日期（逾期/今天/明天/七天内/以后/无日期）
+ * - 分组切换：按状态（待办/进行中/已完成三列）| 按截止日期（逾期/今天/明天/七天内/以后/无日期/已完成）
  * - 完成态切换：勾选框走 PATCH（乐观更新 + 失败回滚，回滚消息行内可见）
  * - 子任务清单：任务带 subtasks 时卡片内渲染，点击勾选切换 done（乐观 + 失败回滚）
  * - 新建任务：POST /api/tasks（标题必填，截止日/优先级可选）；软删除入回收站
  * - 数据：GET /api/tasks；run done 后由壳层自动刷新（App.vue 接线）
  */
-import { computed, onMounted, ref, watch } from 'vue'
-import { useNow } from '@vueuse/core'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { useLocalClock } from '../stores/clock'
 import { useRoute, useRouter } from 'vue-router'
 import TaskCreator from '../components/TaskCreator.vue'
+import TaskMatchText from '../components/TaskMatchText.vue'
+import { searchTasks } from '../utils/taskSearch'
+import { taskPeriodLabel } from '../utils/taskRepeat'
 import TaskDetailCard from '../components/calendar/TaskDetailCard.vue'
 import AppIcon from '../components/AppIcon.vue'
 import DomainState from '../components/domain/DomainState.vue'
 import {
   DATE_BUCKETS,
   STATUS_COLUMNS,
+  bucketOf,
+  datePart,
   groupByDate,
   groupByStatus,
   useTasksStore,
-  type DateBucket,
 } from '../stores/tasks'
-import { datePart } from '../stores/tasks'
 import type { Task, TaskPriority } from '../api/tasks'
-import { toIsoDate } from '../utils/date'
 import { useHelpStore } from '../stores/help'
 
 const tasks = useTasksStore()
@@ -38,14 +40,32 @@ const selectedTask = computed(() => {
   return typeof value === 'string' && /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : null
 })
 watch(selectedTask, id => { detailTaskId.value = id }, { immediate:true })
+const clock = useLocalClock()
 const search = ref('')
+const filters = [
+  { key: 'total', label: '全部' }, { key: 'todo', label: '待办' },
+  { key: 'doing', label: '进行中' }, { key: 'done', label: '已完成' },
+  { key: 'overdue', label: '已逾期' }, { key: 'dueToday', label: '今日到期' },
+] as const
+type Filter = (typeof filters)[number]['key']
+const filter = ref<Filter>('total')
+const filtering = computed(() => filter.value !== 'total' || !!search.value.trim())
+const columns = ref<HTMLElement>()
+function resetFilters() {
+  search.value = ''
+  filter.value = 'total'
+}
+const results = computed(() => searchTasks(tasks.items ?? [], selectedTask.value ? '' : search.value))
 const visibleItems = computed(() => {
-  const rows = tasks.items ?? []
+  const rows = results.value.items
   if (selectedTask.value) return rows.filter(t => t.id === selectedTask.value)
-  const q = search.value.trim().toLowerCase()
-  if (!q) return rows
-  return rows.filter(t => [t.title, t.notes, ...t.tags, ...(t.subtasks ?? []).map(s => s.title)]
-    .some(value => value?.toLowerCase().includes(q)))
+  return rows.filter(t => {
+    if (filter.value === 'dueToday' || filter.value === 'overdue') {
+      const target = filter.value === 'dueToday' ? 'today' : 'overdue'
+      if (bucketOf(t, clock.today, clock.time) !== target) return false
+    } else if (filter.value !== 'total' && t.status !== filter.value) return false
+    return true
+  })
 })
 const removed = ref<Task | null>(null)
 async function remove(task: Task) {
@@ -60,11 +80,17 @@ async function undo() {
 type GroupMode = 'status' | 'date'
 const groupMode = ref<GroupMode>('status')
 
-const clock = useNow({ interval: 30_000 })
-const todayIso = computed(() => toIsoDate(clock.value))
+const groups = computed(() => {
+  if (groupMode.value === 'date') {
+    const dated = groupByDate(visibleItems.value, clock.today, clock.time)
+    return DATE_BUCKETS.map(group => ({ ...group, items: dated[group.key] })).filter(group => group.items.length)
+  }
+  const status = groupByStatus(visibleItems.value)
+  return STATUS_COLUMNS.map(group => ({ ...group, items: status[group.key] }))
+    .filter(group => group.items.length || (!filtering.value && !selectedTask.value))
+})
 
-const byStatus = computed(() => groupByStatus(visibleItems.value))
-const byDate = computed(() => groupByDate(visibleItems.value, todayIso.value))
+watch([groupMode, filter, search], () => { if (columns.value) columns.value.scrollTop = 0 })
 
 const PRIORITY_LABEL: Record<TaskPriority, string> = { high: '高', medium: '中', low: '低' }
 
@@ -75,24 +101,17 @@ function dueLabel(due: string | null, time: string | null): string {
   return time ? `${base} ${time}` : base
 }
 
-function isOverdue(due: string | null, time: string | null, status: string): boolean {
-  if (status === 'done') return false
-  const d = datePart(due)
-  if (!d) return false
-  if (d < todayIso.value) return true
-  if (d > todayIso.value || !time) return false
-  const [h, m] = time.split(':').map(Number)
-  const now = clock.value
-  return h * 60 + m < now.getHours() * 60 + now.getMinutes()
-}
-
 /* ---- 新建任务 ---- */
 const creating = ref(false)
-function created(task: Task) {
-  search.value = ''
+async function created(task: Task) {
+  resetFilters()
   if (selectedTask.value) void router.replace({ path: '/board' })
   help.taskCreated(task.id)
   creating.value = false
+  await nextTick()
+  const title = columns.value?.querySelector<HTMLButtonElement>(`[data-tour-task="${task.id}"] .card-title`)
+  title?.scrollIntoView?.({ block: 'nearest' })
+  title?.focus({ preventScroll: true })
 }
 
 onMounted(() => {
@@ -108,9 +127,9 @@ onMounted(() => {
     </div>
     <!-- 壳层内容头动作区：分组切换 -->
     <Teleport defer to="#head-actions">
-      <div class="seg" role="tablist" aria-label="分组方式">
-        <button :data-on="groupMode === 'status'" @click="groupMode = 'status'">按状态</button>
-        <button :data-on="groupMode === 'date'" @click="groupMode = 'date'">按日期</button>
+      <div class="seg" role="group" aria-label="分组方式">
+        <button :data-on="groupMode === 'status'" :aria-pressed="groupMode === 'status'" @click="groupMode = 'status'">按状态</button>
+        <button :data-on="groupMode === 'date'" :aria-pressed="groupMode === 'date'" @click="groupMode = 'date'">按日期</button>
       </div>
       <button data-tour="new-task" class="new-btn" :aria-expanded="creating" @click="creating = !creating">
         <AppIcon name="plus" :size="14" />
@@ -118,16 +137,15 @@ onMounted(() => {
       </button>
     </Teleport>
 
-    <!-- 统计行（≥3 处差异信息：总量/进行中/逾期） -->
-    <div v-if="tasks.stats" class="stats">
-      <div class="st"><span class="n">{{ tasks.stats.total }}</span><span class="l">全部</span></div>
-      <div class="st"><span class="n">{{ tasks.stats.todo }}</span><span class="l">待办</span></div>
-      <div class="st"><span class="n" :data-tone="tasks.stats.doing > 0 ? 'amber' : ''">{{ tasks.stats.doing }}</span><span class="l">进行中</span></div>
-      <div class="st"><span class="n">{{ tasks.stats.done }}</span><span class="l">已完成</span></div>
-      <div class="st"><span class="n" :data-tone="tasks.stats.overdue > 0 ? 'terra' : ''">{{ tasks.stats.overdue }}</span><span class="l">已逾期</span></div>
-      <div class="st"><span class="n">{{ tasks.stats.dueToday }}</span><span class="l">今日到期</span></div>
-      <input v-if="!selectedTask && (tasks.items?.length || search)" v-model="search" type="search" class="task-search"
-        aria-label="搜索任务" placeholder="搜索任务、子任务或标签" />
+    <div v-if="tasks.stats && !selectedTask" class="stats" role="group" aria-label="筛选任务">
+      <button v-for="item in filters" :key="item.key" class="st" :aria-pressed="filter === item.key"
+        :aria-label="`${item.label}，${tasks.stats[item.key]} 项`"
+        @click="filter = filter === item.key ? 'total' : item.key">
+        <span class="n" :data-tone="item.key === 'overdue' && tasks.stats.overdue ? 'terra' : ''">{{ tasks.stats[item.key] }}</span>
+        <span class="l">{{ item.label }}</span>
+      </button>
+      <input v-if="tasks.items?.length || search" v-model="search" type="search" class="task-search"
+        aria-label="搜索任务" placeholder="搜索任务、子任务、标签或说明" />
     </div>
 
     <!-- 操作失败后的回滚提示 -->
@@ -147,120 +165,70 @@ onMounted(() => {
       :loading="tasks.loading && tasks.items === null"
       loading-text="正在拉取任务列表…"
       :error="tasks.error"
-        :empty="!tasks.loading && tasks.items !== null && tasks.items.length === 0 && !search"
+      :empty="!tasks.loading && tasks.items !== null && tasks.items.length === 0 && !filtering && !selectedTask"
       empty-title="任务栏空着"
       @retry="tasks.load()"
     >
       点击“新建任务”，写下第一件要做的事。
     </DomainState>
 
-    <!-- 看板列 -->
-    <div v-if="search && !visibleItems.length" class="no-results">
-      没有匹配的任务 <button @click="search = ''">清除搜索</button>
+    <div v-if="filtering && !selectedTask" class="result-count" role="status">
+      <span>{{ visibleItems.length ? '显示 ' + visibleItems.length + ' 项任务' : '没有匹配的任务' }}</span>
+      <button @click="resetFilters()">{{ filter === 'total' ? '清除搜索' : '清除筛选' }}</button>
     </div>
-    <div v-if="visibleItems.length" data-tour="task-list" class="columns" :data-mode="groupMode">
-      <template v-if="groupMode === 'status'">
-        <section v-for="col in STATUS_COLUMNS" :key="col.key" class="column">
-          <header class="col-head">
-            <span class="col-title">{{ col.label }}</span>
-            <span class="col-count">{{ byStatus[col.key].length }}</span>
-          </header>
-          <p v-if="byStatus[col.key].length === 0" class="col-empty">暂无{{ col.label }}任务</p>
-          <article v-for="t in byStatus[col.key]" :key="t.id" class="card" :data-tour-task="t.id" :data-status="t.status">
-            <button
-              class="tick"
-              :aria-label="t.status === 'done' ? '标记为待办' : '标记为完成'"
-              :disabled="tasks.pendingIds.includes(t.id)"
-              @click="tasks.toggleDone(t.id)"
-            >
-              <AppIcon v-if="t.status === 'done'" name="check" :size="15" />
-            </button>
-            <div class="card-main">
-              <button class="card-title" :data-done="t.status === 'done'" :aria-label="`查看任务详情：${t.title}`" @click="detailTaskId = t.id">{{ t.title }}</button>
-              <div class="card-meta">
-                <span
-                  v-if="dueLabel(t.due_date, t.due_time)"
-                  class="due"
-                  :data-overdue="isOverdue(t.due_date, t.due_time, t.status)"
-                >{{ dueLabel(t.due_date, t.due_time) }} 截止</span>
-                <span class="prio" :data-prio="t.priority">{{ PRIORITY_LABEL[t.priority] }}优先</span>
-                <span v-if="t.estimated_minutes" class="est">{{ t.estimated_minutes }} 分钟</span>
-                <span v-for="tag in t.tags" :key="tag" class="tag">{{ tag }}</span>
-              </div>
-              <details v-if="t.subtasks?.length" class="card-subtasks"><summary>子任务 · {{ t.subtasks.filter(s => s.done).length }}/{{ t.subtasks.length }}</summary><ul class="subs" aria-label="子任务">
-                <li v-for="s in t.subtasks" :key="s.id">
-                  <button
-                    class="sub-tick"
-                    :data-done="s.done"
-                    :disabled="tasks.pendingSubIds.includes(s.id)"
-                    :aria-label="s.done ? `标记子任务「${s.title}」为未完成` : `标记子任务「${s.title}」为完成`"
-                    @click="tasks.toggleSubtask(t.id, s.id)"
-                  >
-                    <AppIcon v-if="s.done" name="check" :size="10" />
-                  </button>
-                  <span class="sub-title" :data-done="s.done">{{ s.title }}</span>
-                  <span v-if="s.estimated_minutes" class="sub-est">{{ s.estimated_minutes }} 分钟</span>
-                </li>
-              </ul></details>
-            </div>
-            <button class="del" :aria-label="`删除任务 ${t.title}`" title="删除（入回收站）" @click="remove(t)">
-              <AppIcon name="x" :size="13" />
-            </button>
-          </article>
-        </section>
-      </template>
-
-      <template v-else>
-        <section v-for="b in DATE_BUCKETS" :key="b.key" class="column" :data-bucket="b.key">
-          <header class="col-head">
-            <span class="col-title" :data-tone="b.key === 'overdue' ? 'terra' : b.key === 'today' ? 'amber' : ''">{{ b.label }}</span>
-            <span class="col-count">{{ byDate[b.key as DateBucket].length }}</span>
-          </header>
-          <p v-if="byDate[b.key as DateBucket].length === 0" class="col-empty">—</p>
-          <article
-            v-for="t in byDate[b.key as DateBucket]"
-            :key="t.id"
-            :data-tour-task="t.id"
-            class="card"
-            :data-status="t.status"
+    <div v-if="visibleItems.length" ref="columns" data-tour="task-list" class="columns" :data-mode="groupMode">
+      <section v-for="group in groups" :key="group.key" class="column" :data-bucket="group.key">
+        <header class="col-head">
+          <span class="col-title" :data-tone="group.key === 'overdue' ? 'terra' : group.key === 'today' ? 'amber' : ''">{{ group.label }}</span>
+          <span class="col-count">{{ group.items.length }}</span>
+        </header>
+        <p v-if="!group.items.length" class="col-empty">暂无{{ group.label }}任务</p>
+        <article v-for="t in group.items" :key="t.id" class="card" :data-tour-task="t.id" :data-status="t.status">
+          <button
+            class="tick"
+            :aria-label="t.status === 'done' ? '标记为待办' : '标记为完成'"
+            :disabled="tasks.pendingIds.includes(t.id)"
+            @click="tasks.toggleDone(t.id)"
           >
-            <button
-              class="tick"
-              :aria-label="t.status === 'done' ? '标记为待办' : '标记为完成'"
-              :disabled="tasks.pendingIds.includes(t.id)"
-              @click="tasks.toggleDone(t.id)"
-            >
-              <AppIcon v-if="t.status === 'done'" name="check" :size="15" />
+            <AppIcon v-if="t.status === 'done'" name="check" :size="15" />
+          </button>
+          <div class="card-main">
+            <button class="card-title" :title="t.title" :data-done="t.status === 'done'" :aria-label="`查看任务详情：${t.title}`" @click="detailTaskId = t.id">
+              <TaskMatchText :title="t.title" :hit="results.hits.get(t.id)" />
             </button>
-            <div class="card-main">
-              <button class="card-title" :data-done="t.status === 'done'" :aria-label="`查看任务详情：${t.title}`" @click="detailTaskId = t.id">{{ t.title }}</button>
-              <div class="card-meta">
-                <span v-if="dueLabel(t.due_date, t.due_time)" class="due" :data-overdue="isOverdue(t.due_date, t.due_time, t.status)">{{ dueLabel(t.due_date, t.due_time) }} 截止</span>
-                <span class="prio" :data-prio="t.priority">{{ PRIORITY_LABEL[t.priority] }}优先</span>
-                <span v-for="tag in t.tags" :key="tag" class="tag">{{ tag }}</span>
-              </div>
-              <details v-if="t.subtasks?.length" class="card-subtasks"><summary>子任务 · {{ t.subtasks.filter(s => s.done).length }}/{{ t.subtasks.length }}</summary><ul class="subs" aria-label="子任务">
-                <li v-for="s in t.subtasks" :key="s.id">
-                  <button
-                    class="sub-tick"
-                    :data-done="s.done"
-                    :disabled="tasks.pendingSubIds.includes(s.id)"
-                    :aria-label="s.done ? `标记子任务「${s.title}」为未完成` : `标记子任务「${s.title}」为完成`"
-                    @click="tasks.toggleSubtask(t.id, s.id)"
-                  >
-                    <AppIcon v-if="s.done" name="check" :size="10" />
-                  </button>
-                  <span class="sub-title" :data-done="s.done">{{ s.title }}</span>
-                  <span v-if="s.estimated_minutes" class="sub-est">{{ s.estimated_minutes }} 分钟</span>
-                </li>
-              </ul></details>
+            <div class="card-meta">
+              <span
+                v-if="dueLabel(t.due_date, t.due_time)"
+                class="due"
+                :data-overdue="bucketOf(t, clock.today, clock.time) === 'overdue'"
+              >{{ dueLabel(t.due_date, t.due_time) }} 截止</span>
+              <span class="prio" :data-prio="t.priority">{{ PRIORITY_LABEL[t.priority] }}优先</span>
+              <span v-if="t.recur_rrule || t.recur_rule !== 'none'" class="period-tag" :title="taskPeriodLabel(t)">{{ taskPeriodLabel(t) }}</span>
+              <span v-if="t.estimated_minutes" class="est">{{ t.estimated_minutes }} 分钟</span>
+              <span v-if="t.remind_offsets?.length && t.due_date" class="reminder-tag" :title="`已设置 ${t.remind_offsets.length} 个截止提醒`"><AppIcon name="bell" :size="12" />{{ t.remind_offsets.length }}</span>
+              <span v-for="tag in t.tags" :key="tag" class="tag" :title="tag">{{ tag }}</span>
             </div>
-            <button class="del" :aria-label="`删除任务 ${t.title}`" title="删除（入回收站）" @click="remove(t)">
-              <AppIcon name="x" :size="13" />
-            </button>
-          </article>
-        </section>
-      </template>
+            <details v-if="t.subtasks?.length" class="card-subtasks"><summary>子任务 · {{ t.subtasks.filter(s => s.done).length }}/{{ t.subtasks.length }}</summary><ul class="subs" aria-label="子任务">
+              <li v-for="s in t.subtasks" :key="s.id">
+                <button
+                  class="sub-tick"
+                  :data-done="s.done"
+                  :disabled="tasks.pendingSubIds.includes(s.id)"
+                  :aria-label="s.done ? `标记子任务「${s.title}」为未完成` : `标记子任务「${s.title}」为完成`"
+                  @click="tasks.toggleSubtask(t.id, s.id)"
+                >
+                  <AppIcon v-if="s.done" name="check" :size="10" />
+                </button>
+                <span class="sub-title" :title="s.title" :data-done="s.done">{{ s.title }}</span>
+                <span v-if="s.estimated_minutes" class="sub-est">{{ s.estimated_minutes }} 分钟</span>
+              </li>
+            </ul></details>
+          </div>
+          <button class="del" :aria-label="`删除任务 ${t.title}`" title="删除（入回收站）" @click="remove(t)">
+            <AppIcon name="x" :size="13" />
+          </button>
+        </article>
+      </section>
     </div>
     <TaskDetailCard :task-id="detailTaskId" @close="closeTaskDetail" />
   </section>
@@ -269,11 +237,14 @@ onMounted(() => {
 <style scoped>
 .card-title { text-align:left; width:100%; cursor:pointer; }
 .card-title:hover { color:var(--amber-soft); }
+.period-tag { max-width:100%; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; color:var(--amber-soft); }
 .card-subtasks summary { cursor:pointer; font-size:12px; color:var(--ink-3); padding:8px 0; }
 .reminder-focus { display:flex; align-items:center; justify-content:space-between; gap:16px; padding:12px 16px; margin-bottom:16px; border:1px solid var(--amber); border-radius:10px; font-size:13px; }
 .reminder-focus a { color:var(--amber); white-space:nowrap; }
 .board-view {
   flex: 1;
+  min-width: 0;
+  overflow: auto;
   min-height: 0;
   padding: 18px 22px 24px;
   display: flex;
@@ -320,18 +291,25 @@ onMounted(() => {
 .stats {
   display: flex;
   align-items: center;
-  gap: 10px 18px;
+  gap: 4px;
   flex-wrap: wrap;
   border: 1px solid var(--line);
   background: var(--bg-sink);
   border-radius: var(--radius-m);
-  padding: 10px 16px;
+  padding: 8px 10px;
 }
 .st {
   display: flex;
   align-items: baseline;
   gap: 6px;
+  padding: 4px 8px;
+  border-radius: var(--radius-s);
+  border: 1px solid transparent;
 }
+.st:hover { background:var(--bg-raise); }
+.st[aria-pressed='true'] { background:var(--bg-raise); border-color:var(--amber-border); }
+.st[aria-pressed='true'] .l { color:var(--amber-soft); }
+.st:focus-visible { outline:2px solid var(--amber); outline-offset:1px; }
 .st .n {
   font-family: var(--serif);
   font-size: 20px;
@@ -356,14 +334,15 @@ onMounted(() => {
   border: 1px solid var(--line-2); border-radius: var(--radius-s);
 }
 .task-search:focus { outline: 2px solid var(--amber-border); }
-.no-results, .undo { display: flex; align-items: center; gap: 10px; color: var(--ink-2); font-size: 13px; }
+.result-count, .undo { display: flex; align-items: center; gap: 10px; color: var(--ink-2); font-size: 13px; }
+.result-count { flex:none; font-size:12px; }
 .undo span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.no-results button, .undo button { flex: none; padding: 4px; color: var(--amber-dim); }
+.result-count button, .undo button { flex: none; padding: 4px; color: var(--amber-dim); }
 .undo button:first-of-type { margin-left: auto; }
 @container workspace (max-width: 790px) {
   .board-view { padding: 14px; gap: 10px; }
-  .stats { gap: 6px 12px; padding: 8px 10px; }
-  .st { gap: 4px; }
+  .stats { gap: 3px; padding: 6px; }
+  .st { gap: 4px; padding:3px 5px; }
   .task-search { flex: 1 1 146px; max-width: 200px; }
 }
 
@@ -381,15 +360,40 @@ onMounted(() => {
 /* 看板列 */
 .columns {
   flex: 1;
-  min-height: 0;
+  min-height: min(180px,34dvh);
   display: flex;
   gap: 14px;
   overflow: auto;
   align-items: flex-start;
 }
-.columns[data-mode='date'] .column {
-  flex: 1 0 240px;
+.columns[data-mode='date'] {
+  flex-direction:column;
+  align-items:stretch;
+  gap:18px;
 }
+.columns[data-mode='date'] .column {
+  display:grid;
+  grid-template-columns:repeat(auto-fill,minmax(min(100%,248px),1fr));
+  flex:none;
+  gap:10px;
+  padding:0;
+  border:0;
+  background:transparent;
+  align-items:start;
+}
+.columns[data-mode='date'] .card { background:var(--bg-raise); }
+.columns[data-mode='date'] .col-head {
+  background:var(--bg-app);
+  justify-content:flex-start;
+  grid-column:1 / -1;
+  gap:10px;
+  padding-bottom:6px;
+}
+@container workspace (max-width: 670px) {
+  .columns[data-mode='status'] { flex-direction:column; align-items:stretch; }
+  .columns[data-mode='status'] .column { flex:none; }
+}
+.reminder-tag { display:inline-flex; align-items:center; gap:3px; }
 .column {
   flex: 1;
   min-width: 0;
@@ -402,6 +406,10 @@ onMounted(() => {
   gap: 10px;
 }
 .col-head {
+  background:var(--bg-raise);
+  position:sticky;
+  top:0;
+  z-index:1;
   display: flex;
   align-items: baseline;
   justify-content: space-between;
@@ -444,8 +452,9 @@ onMounted(() => {
   padding: 9px 10px;
 }
 .card[data-status='done'] {
-  opacity: 0.62;
+  border-color:var(--line);
 }
+.card:focus-within { border-color:var(--amber-border); }
 .card[data-status='doing'] {
   border-color: var(--amber-border-weak);
 }
@@ -477,6 +486,12 @@ onMounted(() => {
   min-width: 0;
 }
 .card-title {
+  display:block;
+  --paper-tint:var(--amber-wash);
+  --paper-ink-2:var(--ink-2);
+  --paper-accent-text:var(--amber-soft);
+  overflow: hidden;
+  scroll-margin-block: 46px;
   font-size: 13.5px;
   font-weight: 600;
   color: var(--ink);
@@ -514,6 +529,10 @@ onMounted(() => {
   color: var(--amber-dim);
 }
 .tag {
+  max-width:100%;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
   border: 1px solid var(--line-2);
   border-radius: var(--radius-pill);
   padding: 0 7px;

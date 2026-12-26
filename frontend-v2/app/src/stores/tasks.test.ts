@@ -10,6 +10,7 @@ import {
   useTasksStore,
 } from './tasks'
 import type { Task } from '../api/tasks'
+import { useLocalClock } from './clock'
 
 /** http.ts 走全局 fetch（同源相对路径），node 测试环境下用 stub 模拟后端响应。 */
 function jsonResponse(payload: unknown, status = 200): Response {
@@ -81,7 +82,7 @@ describe('tasks 纯函数', () => {
     expect(by.todo[by.todo.length - 1].id).toBe(4)
   })
 
-  it('groupByDate：六桶互斥且齐全', () => {
+  it('groupByDate：日期分组互斥，已完成任务离开逾期列', () => {
     const items = [
       makeTask({ id: 1, due_date: '2026-09-01T00:00:00' }),
       makeTask({ id: 2, due_date: `${TODAY}T00:00:00` }),
@@ -89,9 +90,12 @@ describe('tasks 纯函数', () => {
       makeTask({ id: 4, due_date: '2026-09-09T00:00:00' }),
       makeTask({ id: 5, due_date: '2026-10-01T00:00:00' }),
       makeTask({ id: 6 }),
+      makeTask({ id: 7, due_date: '2026-09-01', status: 'done' }),
+      makeTask({ id: 8, due_date: TODAY, due_time: '08:30' }),
     ]
-    const by = groupByDate(items, TODAY)
-    expect(by.overdue.map((t) => t.id)).toEqual([1])
+    const by = groupByDate(items, TODAY, '08:31')
+    expect(by.overdue.map((t) => t.id)).toEqual([1, 8])
+    expect(by.done.map(t => t.id)).toEqual([7])
     expect(by.today.map((t) => t.id)).toEqual([2])
     expect(by.tomorrow.map((t) => t.id)).toEqual([3])
     expect(by.thisweek.map((t) => t.id)).toEqual([4])
@@ -136,6 +140,44 @@ describe('tasks 纯函数', () => {
 describe('tasks store（乐观更新 + 回滚）', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
+  })
+
+  it('同日过了截止分钟计入逾期，跨年唤醒后日期分组、统计和时间轴一起前移', () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date(2026, 11, 31, 23, 57))
+      const clock = useLocalClock()
+      const store = useTasksStore()
+      store.items = [
+        makeTask({ id: 1, due_date: '2026-12-31', due_time: '23:57' }),
+        makeTask({ id: 2, due_date: '2026-12-31' }),
+        makeTask({ id: 3, due_date: '2027-01-01' }),
+      ]
+      expect(store.timelineDates[0]).toBe('2026-12-31')
+      expect(store.stats).toMatchObject({ dueToday: 2, overdue: 0 })
+      vi.setSystemTime(new Date(2026, 11, 31, 23, 58))
+      clock.sync()
+      expect(store.stats).toMatchObject({ dueToday: 1, overdue: 1 })
+      vi.setSystemTime(new Date(2027, 0, 1, 8, 30))
+      clock.sync()
+      expect(store.timelineDates[0]).toBe('2027-01-01')
+      expect(store.timelineDates[13]).toBe('2027-01-14')
+      expect(store.stats).toMatchObject({ dueToday: 1, overdue: 2 })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('按具体时段计算负载，只排日期时用预估，重叠任务分别计入工作量', () => {
+    const [day] = buildTaskTimeline([TODAY], [], { [TODAY]: {
+      items: [
+        { task_id: 1, title: '复盘', start_time: '09:45', end_time: '10:30', estimated_minutes: 30 },
+        { task_id: 2, title: '记录', start_time: '10:15', end_time: '10:45' },
+        { task_id: 3, title: '检查', estimated_minutes: 15 },
+      ],
+      estimated_minutes: 45,
+    } })
+    expect(day.estimatedMinutes).toBe(90)
   })
 
   it('setStatus 成功：乐观更新后以后端回包落定', async () => {

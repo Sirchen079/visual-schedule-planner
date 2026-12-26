@@ -3,10 +3,10 @@
 # 故以 Date 别名引入类型，字段名保持 date（API 契约）。
 from datetime import date as Date
 from typing import Annotated
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 ReminderOffsets = Annotated[list[Annotated[int, Field(ge=0, le=10080, strict=True)]], Field(max_length=8)]
-ReminderTime = Annotated[str, Field(pattern=r'^([01]\d|2[0-3]):[0-5]\d$')]
+ClockTime = Annotated[str, Field(pattern=r'^([01]\d|2[0-3]):[0-5]\d$')]
 
 
 def reminder_recurrence_supported(value: str | None) -> bool:
@@ -23,34 +23,43 @@ def reminder_recurrence_supported(value: str | None) -> bool:
             and not any(key in fields for key in ('BYSECOND', 'BYMINUTE', 'BYHOUR')))
 
 
+class ScheduledTaskCreate(BaseModel):
+    """在选定日期同时新建任务和首次排期，不设截止日。"""
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+    date: Date
+    start_time: ClockTime | None = None
+    end_time: ClockTime | None = None
+    note: str = ""
+
+
 class ScheduleEntryCreate(BaseModel):
     task_id: int
     date: Date
-    start_time: str | None = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
-    end_time: str | None = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    start_time: ClockTime | None = None
+    end_time: ClockTime | None = None
     source: str = "manual"   # manual/ai/ical
     note: str = ""
 
 
 class ScheduleEntryUpdate(BaseModel):
     date: Date | None = None
-    start_time: str | None = None
-    end_time: str | None = None
+    start_time: ClockTime | None = None
+    end_time: ClockTime | None = None
     note: str | None = None
 
 
 class EventCreate(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     date: Date
-    start_time: str | None = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
-    end_time: str | None = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    start_time: ClockTime | None = None
+    end_time: ClockTime | None = None
     location: str = ""
     category: str = "general"
     recur_rrule: str | None = None
     repeat_note: str | None = None   # 人类可读周次规则（课表导入写入）
     notes: str = ""
     remind_offsets: ReminderOffsets = Field(default_factory=list)
-    reminder_time: ReminderTime | None = None
+    reminder_time: ClockTime | None = None
 
     @model_validator(mode='after')
     def _reminders(self):
@@ -78,4 +87,4 @@ class EventUpdate(BaseModel):
     recur_rrule: str | None = None
     notes: str | None = None
     remind_offsets: ReminderOffsets | None = None
-    reminder_time: ReminderTime | None = None
+    reminder_time: ClockTime | None = None

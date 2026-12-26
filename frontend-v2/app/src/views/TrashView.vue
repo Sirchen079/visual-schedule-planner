@@ -9,19 +9,30 @@
  */
 import { onMounted, ref, watch } from 'vue'
 import DomainState from '../components/domain/DomainState.vue'
-import { listTrashTasks, purgeTask, restoreTask, type Task } from '../api/tasks'
+import DetailDialog from '../components/calendar/DetailDialog.vue'
+import { listTrashTasks, purgeTask, type Task } from '../api/tasks'
+import type { LibraryFile } from '../api/files'
 import { humanSize, useLibraryStore } from '../stores/library'
-import { datePart } from '../stores/tasks'
+import { datePart, useTasksStore } from '../stores/tasks'
 import { useRunStore } from '../stores/run'
 
 const library = useLibraryStore()
+const tasks = useTasksStore()
 const run = useRunStore()
 
-/* ---- 任务回收站（本页局部状态：restore/purge 是一次性动作，不必进全局 store） ---- */
 const trashTasks = ref<Task[] | null>(null)
 const loadingTasks = ref(false)
 const tasksError = ref<string | null>(null)
-const busyTasks = ref<number[]>([])
+type TrashItem = Task | LibraryFile
+const restoring = ref<TrashItem>()
+const deleting = ref<TrashItem>()
+const purging = ref(false)
+const purgeError = ref('')
+const feedback = ref('')
+const restoreError = ref('')
+function name(item: TrashItem) {
+  return 'title' in item ? item.title : item.original_name
+}
 
 async function loadTaskTrash(): Promise<void> {
   loadingTasks.value = true
@@ -35,29 +46,44 @@ async function loadTaskTrash(): Promise<void> {
   }
 }
 
-async function restoreTaskRow(id: number): Promise<void> {
-  busyTasks.value = [...busyTasks.value, id]
-  tasksError.value = null
-  try {
-    await restoreTask(id)
-    trashTasks.value = (trashTasks.value ?? []).filter((t) => t.id !== id)
-  } catch (e) {
-    tasksError.value = e instanceof Error ? e.message : '恢复失败'
-  } finally {
-    busyTasks.value = busyTasks.value.filter((x) => x !== id)
-  }
+async function restore(item: TrashItem) {
+  restoring.value = item
+  feedback.value = restoreError.value = ''
+  if ('title' in item) {
+    if (await tasks.restore(item.id)) {
+      trashTasks.value = trashTasks.value?.filter(t => t.id !== item.id) ?? []
+      feedback.value = '已恢复到看板 · ' + item.title
+    } else restoreError.value = tasks.actionError || '任务恢复失败'
+  } else if (await library.restore(item.id)) {
+    feedback.value = '已恢复到资料库 · ' + item.original_name
+  } else restoreError.value = library.actionError || '资料恢复失败'
+  restoring.value = undefined
 }
 
-async function purgeTaskRow(id: number): Promise<void> {
-  busyTasks.value = [...busyTasks.value, id]
-  tasksError.value = null
+function confirmPurge(item: TrashItem) {
+  feedback.value = restoreError.value = purgeError.value = ''
+  deleting.value = item
+}
+
+async function purge() {
+  const item = deleting.value
+  if (!item || purging.value) return
+  purging.value = true
+  purgeError.value = ''
   try {
-    await purgeTask(id)
-    trashTasks.value = (trashTasks.value ?? []).filter((t) => t.id !== id)
+    if ('title' in item) {
+      await purgeTask(item.id)
+      trashTasks.value = trashTasks.value?.filter(t => t.id !== item.id) ?? []
+    } else if (!await library.purge(item.id)) {
+      purgeError.value = library.actionError || '资料删除失败'
+      return
+    }
+    feedback.value = '已彻底删除 · ' + name(item)
+    deleting.value = undefined
   } catch (e) {
-    tasksError.value = e instanceof Error ? e.message : '彻底删除失败'
+    purgeError.value = e instanceof Error ? e.message : '彻底删除失败'
   } finally {
-    busyTasks.value = busyTasks.value.filter((x) => x !== id)
+    purging.value = false
   }
 }
 
@@ -72,10 +98,7 @@ function loadAll(): void {
   void library.loadTrash()
 }
 
-onMounted(() => {
-  void loadTaskTrash()
-  if (library.trash === null) void library.loadTrash()
-})
+onMounted(loadAll)
 
 /* run done 后自动刷新本页（与 App.vue 的壳层接线同款语义） */
 watch(
@@ -89,12 +112,13 @@ watch(
 <template>
   <section class="trash-view">
     <Teleport defer to="#head-actions">
-      <button class="reload" @click="loadAll">刷新</button>
+      <button class="reload" :disabled="!!restoring || loadingTasks || library.loadingTrash" @click="loadAll">刷新</button>
     </Teleport>
 
     <header class="tvv-head">
-      <span class="tvv-caption">回收站</span>
-      <span class="tvv-note">删除的任务与资料先进这里；「彻底删除」不可恢复。AI 写操作后自动刷新。</span>
+      <span v-if="restoreError" class="p-error" role="alert">{{ restoreError }}</span>
+      <span v-else-if="feedback" class="feedback" role="status" :title="feedback">{{ feedback }}</span>
+      <span v-else class="tvv-note">恢复后可在看板或资料库找到原记录。</span>
     </header>
 
     <div class="panels">
@@ -109,19 +133,17 @@ watch(
           loading-text="正在拉取任务回收站…"
           :error="tasksError"
           :empty="!loadingTasks && trashTasks !== null && trashTasks.length === 0"
-          empty-title="空的"
+          empty-title="没有已删除的任务"
           @retry="loadTaskTrash()"
-        >
-          删除的任务会在这里躺一段时间，随时可以捞回来。
-        </DomainState>
+        />
         <ul v-if="trashTasks && trashTasks.length > 0" class="items">
           <li v-for="t in trashTasks" :key="t.id" class="item">
             <div class="it-main">
-              <span class="it-name">{{ t.title }}</span>
-              <span class="it-meta">截止 {{ dueLabel(t.due_date) }} · {{ PRIORITY_LABEL[t.priority] ?? t.priority }}优先</span>
+              <span class="it-name" :title="t.title">{{ t.title }}</span>
+              <span class="it-meta">{{ t.due_date ? dueLabel(t.due_date) + (t.due_time ? ' ' + t.due_time : '') + ' 截止' : '无截止日期' }} · {{ PRIORITY_LABEL[t.priority] ?? t.priority }}优先</span>
             </div>
-            <button class="act" :disabled="busyTasks.includes(t.id)" @click="restoreTaskRow(t.id)">恢复</button>
-            <button class="act danger" :disabled="busyTasks.includes(t.id)" @click="purgeTaskRow(t.id)">彻底删除</button>
+            <button class="act" :disabled="!!restoring" @click="restore(t)">{{ restoring === t ? '恢复中…' : '恢复' }}</button>
+            <button class="act danger" :disabled="!!restoring" @click="confirmPurge(t)">彻底删除</button>
           </li>
         </ul>
       </section>
@@ -137,24 +159,32 @@ watch(
           loading-text="正在拉取资料回收站…"
           :error="library.trashError"
           :empty="!library.loadingTrash && library.trash !== null && library.trash.length === 0"
-          empty-title="空的"
+          empty-title="没有已删除的资料"
           @retry="library.loadTrash()"
-        >
-          删除的资料会在这里躺一段时间，随时可以捞回来。
-        </DomainState>
+        />
         <ul v-if="library.trash && library.trash.length > 0" class="items">
           <li v-for="f in library.trash" :key="f.id" class="item">
             <div class="it-main">
-              <span class="it-name">{{ f.original_name }}</span>
+              <span class="it-name" :title="f.original_name">{{ f.original_name }}</span>
               <span class="it-meta">{{ f.resource_type === 'link' ? '链接' : humanSize(f.size) }} · {{ f.uploaded_at.slice(0, 10) }}</span>
             </div>
-            <button class="act" @click="library.restore(f.id)">恢复</button>
-            <button class="act danger" @click="library.purge(f.id)">彻底删除</button>
+            <button class="act" :disabled="!!restoring" @click="restore(f)">{{ restoring === f ? '恢复中…' : '恢复' }}</button>
+            <button class="act danger" :disabled="!!restoring" @click="confirmPurge(f)">彻底删除</button>
           </li>
         </ul>
-        <p v-if="library.actionError" class="p-error" role="alert">{{ library.actionError }}</p>
       </section>
     </div>
+    <DetailDialog v-if="deleting" open label="彻底删除" @close="!purging && (deleting = undefined)">
+      <h2>彻底删除「{{ name(deleting) }}」？</h2>
+      <p v-if="'title' in deleting">这条任务、子任务和所有排期都将永久删除，无法恢复。</p>
+      <p v-else-if="deleting.resource_type === 'link'">将永久删除这条链接记录，无法恢复。</p>
+      <p v-else>将永久删除资料库中的文件及其解析副本，无法恢复。</p>
+      <p v-if="purgeError" class="p-error" role="alert">{{ purgeError }}</p>
+      <div class="confirm-actions">
+        <button class="act" data-initial-focus :disabled="purging" @click="deleting = undefined">取消</button>
+        <button class="act danger" :disabled="purging" @click="purge">{{ purging ? '删除中…' : '确认删除' }}</button>
+      </div>
+    </DetailDialog>
   </section>
 </template>
 
@@ -186,13 +216,7 @@ watch(
   align-items: baseline;
   gap: 12px;
 }
-.tvv-caption {
-  font-family: var(--serif);
-  font-size: 15px;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  color: var(--ink-2);
-}
+.feedback { color:var(--amber-soft); font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .tvv-note {
   font-size: 11.5px;
   color: var(--ink-3);
@@ -200,11 +224,12 @@ watch(
 
 .panels {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
   gap: 14px;
   align-items: start;
 }
 .panel {
+  min-width:0;
   border: 1px solid var(--line);
   border-radius: var(--radius-m);
   background: var(--bg-raise);
@@ -269,11 +294,11 @@ watch(
 }
 .act {
   flex: none;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--amber-soft);
   border: 1px solid var(--line-2);
   border-radius: var(--radius-s);
-  padding: 3px 10px;
+  padding: 6px 10px;
 }
 .act:hover {
   border-color: var(--line-hover);
@@ -293,4 +318,9 @@ watch(
   font-size: 12px;
   color: var(--terra-soft);
 }
+h2 { font:600 20px/1.55 var(--serif); margin:0 0 14px; }
+p { margin:8px 0; font-size:13px; color:var(--paper-ink-2); }
+.confirm-actions { margin-top:24px; display:flex; justify-content:flex-end; gap:10px; }
+.confirm-actions .act { padding:8px 14px; font-size:13px; }
+.act:focus-visible { outline:2px solid var(--amber); outline-offset:2px; }
 </style>

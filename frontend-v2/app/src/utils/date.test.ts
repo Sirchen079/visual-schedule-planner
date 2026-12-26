@@ -19,6 +19,12 @@ import {
 } from './date'
 
 describe('date utils', () => {
+  it('轴外保留全部小时文字，轴内避开当前时刻标签', () => {
+    expect(hourLines(null, 390)).toHaveLength(14)
+    expect(hourLines(0, 390)[0].hm).toBe('09:00')
+    expect(hourLines(50, 390).map(tick => tick.hm)).not.toContain('14:00')
+    expect(hourLines(50, 780).map(tick => tick.hm)).toContain('14:00')
+  })
   it('toIsoDate / parseIsoDate 本地时区往返', () => {
     const d = new Date(2026, 8, 7, 10, 0) // 2026-09-07 本地
     const iso = toIsoDate(d)

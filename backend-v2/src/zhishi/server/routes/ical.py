@@ -17,10 +17,12 @@ class IcalImportOut(BaseModel):
             responses={200: {"description": "ICS 日历文本（text/calendar）",
                              "content": {"text/calendar": {
                                  "schema": {"type": "string"}}}}})
-def export(db: Session = Depends(get_db)):
+def export(events: bool = True, schedules: bool = False, deadlines: bool = False,
+           db: Session = Depends(get_db)):
     """response_class=Response（media_type None）：openapi 不再自动误标
     application/json 空 schema，200 只声明 text/calendar。"""
-    return Response(content=ical.export_ics(db), media_type="text/calendar",
+    content = ical.export_ics(db, events=events, schedules=schedules, deadlines=deadlines)
+    return Response(content=content, media_type="text/calendar",
                     headers={"Content-Disposition": 'attachment; filename="zhishi-calendar.ics"',
                              "Cache-Control": "no-store"})
 

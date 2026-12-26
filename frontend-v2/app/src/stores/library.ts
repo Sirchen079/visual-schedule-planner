@@ -243,8 +243,9 @@ export const useLibraryStore = defineStore('library', {
       try {
         const row = await restoreFile(fileId)
         this.trash = (this.trash ?? []).filter((f) => f.id !== fileId)
-        if (this.items !== null && !this.items.some((f) => f.id === fileId)) {
-          this.items = [row, ...this.items]
+        if (this.items !== null) {
+          if (this.query) await this.load()
+          else if (!this.items.some((f) => f.id === fileId)) this.items = [row, ...this.items]
         }
         return true
       } catch (e) {

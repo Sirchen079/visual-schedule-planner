@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { bydayLabel, categoryLabel, describeRrule, repeatRuleText, untilLabel } from './recurrence'
+import { bydayLabel, categoryLabel, describeRrule, makeRepeat, readRepeat, repeatRuleText, untilLabel } from './recurrence'
 
 describe('describeRrule（RRULE 转为中文说明）', () => {
   it('空规则 → 不重复 · 单次日程', () => {
@@ -22,7 +22,7 @@ describe('describeRrule（RRULE 转为中文说明）', () => {
     expect(describeRrule('FREQ=WEEKLY;BYDAY=MO,WE;UNTIL=20261206')).toBe('每周一、周三，至 2026 年 12 月 6 日')
     expect(describeRrule('FREQ=WEEKLY;INTERVAL=3;BYDAY=SA')).toBe('每 3 周的周六')
     expect(describeRrule('FREQ=WEEKLY')).toBe('每周')
-    expect(describeRrule('FREQ=WEEKLY;INTERVAL=2')).toBe('隔周的一周（单双周轮换）')
+    expect(describeRrule('FREQ=WEEKLY;INTERVAL=2')).toBe('每两周')
   })
 
   it('按次数重复 / 其他频率', () => {
@@ -53,13 +53,25 @@ describe('categoryLabel（类别 → 中文，未知原样）', () => {
   it('已知类别映射，未知/空安全回退', () => {
     expect(categoryLabel('course')).toBe('课程')
     expect(categoryLabel('general')).toBe('通用')
-    expect(categoryLabel('meeting')).toBe('meeting')
+    expect(categoryLabel('meeting')).toBe('会议')
+    expect(categoryLabel('online')).toBe('online')
     expect(categoryLabel(null)).toBe('—')
     expect(categoryLabel('')).toBe('—')
   })
 })
 
 describe('repeatRuleText（repeat_note 优先，describeRrule 回退）', () => {
+  it('次数包含第一次，简单规则可往返，特殊课表不被转换成普通会议', () => {
+    for (const mode of ['daily','weekly','biweekly','monthly','yearly'] as const) {
+      for (const count of ['', 12] as const) {
+        expect(readRepeat(makeRepeat(mode, count))).toEqual({ mode, count })
+      }
+    }
+    expect(makeRepeat('none', 5)).toBeNull()
+    expect(readRepeat('FREQ=WEEKLY;BYDAY=MO')).toBeNull()
+    expect(readRepeat('FREQ=WEEKLY', '第 2 到 4 周')).toBeNull()
+    expect(readRepeat('FREQ=WEEKLY;UNTIL=20271231')).toBeNull()
+  })
   it('repeat_note 非空 → 原样采用（后端教学周次权威，如「每周（第2-13周）」）', () => {
     expect(repeatRuleText('每周（第2-13周）', 'FREQ=WEEKLY;BYDAY=MO')).toBe('每周（第2-13周）')
     expect(repeatRuleText('双周课（第6-12周）', null)).toBe('双周课（第6-12周）')

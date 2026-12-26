@@ -57,7 +57,7 @@ export function describeRrule(rrule: string | null | undefined): string {
   let head: string
   switch (freq) {
     case 'WEEKLY':
-      if (interval === 2) head = `隔周的${days || '一周'}（单双周轮换）`
+      if (interval === 2) head = days ? `隔周的${days}（单双周轮换）` : '每两周'
       else if (interval > 2) head = `每 ${interval} 周的${days || '一周'}`
       else head = days ? `每${days}` : '每周'
       break
@@ -85,7 +85,7 @@ export function describeRrule(rrule: string | null | undefined): string {
 /** 类别 → 中文标签；未知类别原样返回。 */
 export function categoryLabel(category: string | null | undefined): string {
   if (!category) return '—'
-  const map: Record<string, string> = { course: '课程', general: '通用' }
+  const map: Record<string, string> = { course: '课程', general: '通用', meeting: '会议', exam: '考试', work: '工作', personal: '个人' }
   return map[category] ?? category
 }
 
@@ -102,4 +102,26 @@ export function repeatRuleText(
   const note = repeatNote?.trim()
   if (note) return note
   return describeRrule(rrule)
+}
+
+/** 手动创建的简单规则可往返编辑。教学周、指定星期和结束日期等其他规则保持原样。 */
+export const repeatRules = {
+  none: '', daily: 'FREQ=DAILY', weekly: 'FREQ=WEEKLY', biweekly: 'FREQ=WEEKLY;INTERVAL=2',
+  monthly: 'FREQ=MONTHLY', yearly: 'FREQ=YEARLY',
+}
+export type RepeatMode = keyof typeof repeatRules
+
+export function readRepeat(rule?: string | null, note?: string | null): { mode: RepeatMode; count: number | '' } | null {
+  if (note?.trim()) return null
+  const value = rule ?? ''
+  const base = value.replace(/;COUNT=[1-9]\d*$/, '')
+  const mode = (Object.keys(repeatRules) as RepeatMode[]).find(key => repeatRules[key] === base)
+  if (!mode) return null
+  const count = value === base ? '' : Number(value.slice(base.length + 7))
+  return { mode, count }
+}
+
+export function makeRepeat(mode: RepeatMode, count: number | '') {
+  if (mode === 'none') return null
+  return repeatRules[mode] + (count === '' ? '' : ';COUNT=' + count)
 }

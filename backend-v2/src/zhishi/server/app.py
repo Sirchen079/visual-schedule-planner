@@ -18,6 +18,7 @@ log = logging.getLogger(__name__)
 
 # 轻量幂等列迁移清单：create_all 只建新表不 ALTER 旧表，存量库靠这里补列。
 _SCHEMA_PATCHES: list[tuple[str, str, str]] = [
+    ('tasks', 'next_task_id', 'ALTER TABLE tasks ADD COLUMN next_task_id INTEGER REFERENCES tasks(id) ON DELETE SET NULL'),
     ('ai_configs', 'prompt_cache_mode', "ALTER TABLE ai_configs ADD COLUMN prompt_cache_mode VARCHAR(24) NOT NULL DEFAULT 'auto'"),
     ('ai_configs', 'prompt_cache_ttl', "ALTER TABLE ai_configs ADD COLUMN prompt_cache_ttl VARCHAR(8) NOT NULL DEFAULT '5m'"),
     ('ai_configs', 'prompt_cache_key', 'ALTER TABLE ai_configs ADD COLUMN prompt_cache_key BOOLEAN'),

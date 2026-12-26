@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import AgendaExtras from './AgendaExtras.vue'
+import SlotTarget from './SlotTarget.vue'
 import { occurrenceKey, occurrenceTitle, subtaskSummary, occurrenceLanes } from '../../utils/eventPlacement'
 /**
  * 周日历：展示后端展开的日程与待审批排期，支持打开事件详情。
@@ -7,13 +8,14 @@ import { occurrenceKey, occurrenceTitle, subtaskSummary, occurrenceLanes } from 
  */
 import { fitsCalendarAxis, occurrenceRange } from '../../utils/eventPlacement'
 import { computed, ref } from 'vue'
-import { useElementSize, useIntervalFn } from '@vueuse/core'
+import { useElementSize } from '@vueuse/core'
+import { useLocalClock } from '../../stores/clock'
 import { useRunStore } from '../../stores/run'
 import { projectGhosts, useScheduleStore, type GhostProject } from '../../stores/schedule'
-import type { EventOccurrence } from '../../api/schedule'
-import { blockPercent, cnNumber, hourLines, isoWeekNumber, parseIsoDate, toIsoDate } from '../../utils/date'
+import type { EventOccurrence, EventSlot } from '../../api/schedule'
+import { blockPercent, hourLines, isoWeekNumber, parseIsoDate } from '../../utils/date'
 
-const emit = defineEmits<{ open: [occ: EventOccurrence]; pick: [date: string] }>()
+const emit = defineEmits<{ open: [occ: EventOccurrence]; pick: [date: string]; create: [slot: EventSlot] }>()
 
 const schedule = useScheduleStore()
 
@@ -21,10 +23,9 @@ const run = useRunStore()
 
 const WEEKDAYS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
 
-/** 本地时钟（dateline「今天」与今日列高亮，60s 粒度足够） */
-const now = ref(new Date())
-useIntervalFn(() => (now.value = new Date()), 60_000)
-const todayIso = computed(() => toIsoDate(now.value))
+const clock = useLocalClock()
+const now = computed(() => clock.now)
+const todayIso = computed(() => clock.today)
 
 const dates = computed(() => schedule.weekDates)
 
@@ -36,8 +37,8 @@ const dateline = computed(() => {
   const a = ds[0].split('-')
   const b = ds[6].split('-')
   const left = `${a[0]} 年 ${Number(a[1])} 月 ${Number(a[2])} 日`
-  const right = Number(b[2]) !== Number(a[2]) ? `${Number(b[1])} 月 ${Number(b[2])} 日` : `${Number(b[2])} 日`
-  return `${left} — ${right} · 第 ${isoWeekNumber(ds[0])} 周`
+  const right = (b[0] !== a[0] ? b[0] + ' 年 ' : '') + `${Number(b[1])} 月 ${Number(b[2])} 日`
+  return `${left} — ${right}`
 })
 
 const todayLabel = computed(() => {
@@ -51,7 +52,6 @@ function isWeekend(iso: string): boolean {
 }
 
 const headTitle = computed(() => `第 ${dates.value.length ? isoWeekNumber(dates.value[0]) : ''} 周`)
-const headEm = computed(() => ` — ${cnNumber(summary.value.count)}项日程`)
 const otherItems = computed(() => schedule.occurrences.filter(item => !fitsCalendarAxis(item)))
 
 /** 审批幽灵块投影（本显示周内；多个并存，拒绝即消失、批准后转实体块隐去） */
@@ -111,7 +111,6 @@ function blockTitle(o: EventOccurrence): string {
   return [occurrenceTitle(o), occurrenceRange(o), o.location, subtaskSummary(o), note, '查看详情'].filter(Boolean).join(' · ')
 }
 
-/** 教室显示：空值/「待定」原样展示（基准稿：周三课「教室待定」） */
 const hourTicks = hourLines()
 
 </script>
@@ -126,8 +125,9 @@ const hourTicks = hourLines()
     <div class="masthead">
       <div>
         <div class="kicker">Weekly Schedule · 周日程</div>
-        <h1>{{ headTitle }}<em>{{ headEm }}</em></h1>
+        <h1>{{ headTitle }}</h1>
       </div>
+      <p class="week-hint">单击空白处或拖选时段，新建日程</p>
       <div class="folio">
         <div class="cell">
           <div class="num">{{ summary.count }}<small>项</small></div>
@@ -168,9 +168,11 @@ const hourTicks = hourLines()
         v-for="d in dates"
         :key="'c-' + d"
         class="col"
+        :data-day="d"
         :data-weekend="isWeekend(d)"
         :data-today="d === todayIso ? '' : null"
       >
+        <SlotTarget :date="d" @create="emit('create', $event)" />
         <!-- 课程块（点击看详情便签；tooltip 带上 expand 透出的 repeat_note 周次规则） -->
         <div
           v-for="o in itemsOf(d).filter(fitsCalendarAxis)"
@@ -183,7 +185,7 @@ const hourTicks = hourLines()
           @click="emit('open', o)" @keydown.enter.prevent="emit('open', o)" @keydown.space.prevent="emit('open', o)"
         >
           <div v-if="o.location" class="room">{{ o.location }}</div>
-          <h3>{{ o.title }}</h3>
+          <h3>{{ occurrenceTitle(o) }}</h3>
           <div class="meta">{{ occurrenceRange(o) }}</div>
         </div>
 
@@ -203,14 +205,6 @@ const hourTicks = hourLines()
           <span class="stamp" :data-state="g.outcome === 'approved' ? 'approved' : 'pending'">{{ g.stamp }}</span>
         </div>
 
-        <!-- 空栏注 -->
-        <div
-          v-if="!itemsOf(d).length && !ghostsOf(d).length"
-          class="empty-note"
-          style="top: 36%"
-        >
-          暂无安排<small>REST</small>
-        </div>
       </div>
     </div>
   </div>
@@ -290,11 +284,12 @@ const hourTicks = hourLines()
   line-height: 1.04;
   letter-spacing: -0.015em;
 }
-.masthead h1 em {
-  font-style: italic;
-  font-weight: 500;
-  font-size: 0.62em;
-  color: var(--paper-ink-2);
+.week-hint {
+  color: var(--paper-ink-3);
+  font-size: 12px;
+  line-height: 1.6;
+  padding-bottom: 2px;
+  margin: 0;
 }
 .folio {
   margin-left: auto;
@@ -340,7 +335,8 @@ const hourTicks = hourLines()
    正常宽度下 minmax(…,1fr) 与原 1fr 行为一致（设计稿基准不变）。 */
 .week {
   flex: 1;
-  min-height: 308px;
+  /* 13 小时各留 24px，避免最小高度 22px 的短日程挤到下一整点。 */
+  min-height: calc(36px + 13 * 24px + 8px);
   display: grid;
   grid-template-columns: 42px repeat(7, minmax(76px, 1fr));
   grid-template-rows: 36px 1fr;
@@ -638,23 +634,19 @@ const hourTicks = hourLines()
     row-gap: 4px;
   }
 }
-.empty-note {
-  position: absolute;
-  left: 0;
-  right: 0;
-  text-align: center;
-  font-family: var(--serif-paper);
-  font-style: italic;
-  font-size: 12.5px;
-  color: var(--paper-ink-3);
+@container paper (max-width: 675px) {
+  .week-hint { display:none; }
 }
-.empty-note small {
-  display: block;
-  font-style: normal;
-  font-family: var(--mono);
-  font-size: 11.5px;
-  color: var(--paper-ink-3);
-  margin-top: 3px;
-  letter-spacing: 0.1em;
+@media (max-height: 620px) {
+  .paper { padding-block:10px; }
+  .dateline { padding-block:0 3px; }
+  .masthead .kicker { display:none; }
+  .masthead { padding-bottom:5px; align-items:center; }
+  .masthead h1 { font-size:22px; }
+  .week-hint { padding-bottom:0; }
+  .folio .cell { display:flex; gap:6px; align-items:baseline; padding:0 10px; }
+  .folio .cell:last-child { padding-right:0; }
+  .folio .num { font-size:18px; }
+  .mast-rule { margin-bottom:5px; }
 }
 </style>

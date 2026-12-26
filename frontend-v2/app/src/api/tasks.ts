@@ -73,8 +73,8 @@ export function listTrashTasks(): Promise<Task[]> {
   return http.get<Task[]>('/api/tasks/trash')
 }
 
-export function createSubtask(taskId: number, title: string): Promise<SubtaskWrite> {
-  return http.post<SubtaskWrite>(`/api/tasks/${taskId}/subtasks`, { title })
+export function createSubtask(taskId: number, title: string, estimatedMinutes?: number | null): Promise<SubtaskWrite> {
+  return http.post<SubtaskWrite>(`/api/tasks/${taskId}/subtasks`, { title, estimated_minutes: estimatedMinutes })
 }
 
 export function updateSubtask(

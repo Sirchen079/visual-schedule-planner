@@ -682,7 +682,20 @@
           "schedule"
         ],
         "summary": "Create Entry",
+        "description": "create_only 用于手动新增。默认保留按任务和日期补充排期的行为。",
         "operationId": "create_entry_api_schedule_entries_post",
+        "parameters": [
+          {
+            "name": "create_only",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Create Only"
+            }
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -746,6 +759,48 @@
                     "$ref": "#/components/schemas/ScheduleEntryOut"
                   },
                   "title": "Response Task Entries Api Schedule Tasks  Task Id  Entries Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/schedule/tasks": {
+      "post": {
+        "tags": [
+          "schedule"
+        ],
+        "summary": "Create Scheduled Task",
+        "description": "新建待办并返回首次排期。日期仅指计划执行日，备注仅属于本次排期。",
+        "operationId": "create_scheduled_task_api_schedule_tasks_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScheduledTaskCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduleEntryOut"
                 }
               }
             }
@@ -1359,6 +1414,85 @@
         }
       }
     },
+    "/api/schedule/series-preview": {
+      "get": {
+        "tags": [
+          "schedule"
+        ],
+        "summary": "Preview Series",
+        "description": "按系列原始起点展开，从查看日期起 13 周内逐次返回已占用时段。",
+        "operationId": "preview_series_api_schedule_series_preview_get",
+        "parameters": [
+          {
+            "name": "anchor",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date",
+              "title": "Anchor"
+            }
+          },
+          {
+            "name": "rule",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Rule"
+            }
+          },
+          {
+            "name": "start",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date",
+              "title": "Start"
+            }
+          },
+          {
+            "name": "exclude_event_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Exclude Event Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeriesPreviewOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/schedule/free-slots": {
       "get": {
         "tags": [
@@ -1385,6 +1519,22 @@
               "type": "integer",
               "default": 30,
               "title": "Min Minutes"
+            }
+          },
+          {
+            "name": "exclude_entry_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Exclude Entry Id"
             }
           }
         ],
@@ -3866,6 +4016,38 @@
         "summary": "Export",
         "description": "response_class=Response（media_type None）：openapi 不再自动误标\napplication/json 空 schema，200 只声明 text/calendar。",
         "operationId": "export_api_ical_export_get",
+        "parameters": [
+          {
+            "name": "events",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": true,
+              "title": "Events"
+            }
+          },
+          {
+            "name": "schedules",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Schedules"
+            }
+          },
+          {
+            "name": "deadlines",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Deadlines"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "ICS 日历文本（text/calendar）",
@@ -3873,6 +4055,16 @@
               "text/calendar": {
                 "schema": {
                   "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -10594,6 +10786,35 @@
         ],
         "title": "Body_upload_attachment_ai_attachments_post"
       },
+      "BusySlotOut": {
+        "properties": {
+          "date": {
+            "type": "string",
+            "format": "date",
+            "title": "Date"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "start_time": {
+            "type": "string",
+            "title": "Start Time"
+          },
+          "end_time": {
+            "type": "string",
+            "title": "End Time"
+          }
+        },
+        "type": "object",
+        "required": [
+          "date",
+          "title",
+          "start_time",
+          "end_time"
+        ],
+        "title": "BusySlotOut"
+      },
       "ByDayItem": {
         "properties": {
           "date": {
@@ -16693,7 +16914,7 @@
           "estimated_minutes"
         ],
         "title": "RangeDayLoad",
-        "description": "range 是任务负载视图（不含独立日程）：日期键 → 当日排期明细与预估总时长。"
+        "description": "当日排期明细与任务总分钟数。优先使用排定时长，起止时间不完整时用预估。"
       },
       "RangeTaskItem": {
         "properties": {
@@ -17221,7 +17442,8 @@
           "start_time": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$"
               },
               {
                 "type": "null"
@@ -17232,7 +17454,8 @@
           "end_time": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$"
               },
               {
                 "type": "null"
@@ -17277,6 +17500,57 @@
           "done"
         ],
         "title": "ScheduledSubtaskOut"
+      },
+      "ScheduledTaskCreate": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "date": {
+            "type": "string",
+            "format": "date",
+            "title": "Date"
+          },
+          "start_time": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start Time"
+          },
+          "end_time": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End Time"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "title",
+          "date"
+        ],
+        "title": "ScheduledTaskCreate",
+        "description": "在选定日期同时新建任务和首次排期，不设截止日。"
       },
       "SearchBody": {
         "properties": {
@@ -17358,6 +17632,31 @@
           "description"
         ],
         "title": "SearchHit"
+      },
+      "SeriesPreviewOut": {
+        "properties": {
+          "dates": {
+            "items": {
+              "type": "string",
+              "format": "date"
+            },
+            "type": "array",
+            "title": "Dates"
+          },
+          "busy": {
+            "items": {
+              "$ref": "#/components/schemas/BusySlotOut"
+            },
+            "type": "array",
+            "title": "Busy"
+          }
+        },
+        "type": "object",
+        "required": [
+          "dates",
+          "busy"
+        ],
+        "title": "SeriesPreviewOut"
       },
       "SkillBody": {
         "properties": {
@@ -18690,6 +18989,17 @@
               }
             ],
             "title": "Completed At"
+          },
+          "next_task_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Task Id"
           },
           "subtasks": {
             "items": {

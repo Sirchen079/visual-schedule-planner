@@ -16,6 +16,7 @@ from zhishi.domain import reports, settingsvc
 from zhishi.domain.models import AIConfig, AIReport, ResearchTask, Subtask, Task, TaskScheduleEntry
 from zhishi.domain.schedule.service import assign_task_to_day, range_load as schedule_range_load
 from zhishi.domain.subtasks import create_subtask
+from zhishi.domain.tasks.deadlines import deadline_minute
 
 log = logging.getLogger(__name__)
 
@@ -69,15 +70,15 @@ def _auto_schedule(db: Session, target_date: date, actions: list[dict]) -> int:
     """确定性排程：未排期 + 未完成 + 截止在 [today, today+7] → 逐任务放入
     （日任务数 < DAY_CAP 的日子中）负载最轻、平局取最早、且不晚于截止的日期。"""
     now = datetime.combine(target_date, dtime(0, 0))
-    horizon_end = now + timedelta(days=HORIZON_DAYS)
+    horizon_end = now + timedelta(days=HORIZON_DAYS + 1)
     scheduled_ids = set(db.scalars(select(TaskScheduleEntry.task_id)).all())
     # Learning projects own their prerequisite order, time budgets and slot provenance.
     scheduled_ids.update(db.scalars(select(ResearchTask.task_id)).all())
     candidates = [t for t in db.scalars(select(Task).where(
         Task.deleted_at.is_(None), Task.status != "done",
-        Task.due_date.is_not(None), Task.due_date >= now, Task.due_date <= horizon_end)).all()
+        Task.due_date.is_not(None), Task.due_date >= now, Task.due_date < horizon_end)).all()
         if t.id not in scheduled_ids]
-    candidates.sort(key=lambda t: (t.due_date, _PRIORITY_RANK.get(t.priority, 1)))
+    candidates.sort(key=lambda t: (deadline_minute(t), _PRIORITY_RANK.get(t.priority, 1), t.id))
 
     days = [target_date + timedelta(days=i) for i in range(HORIZON_DAYS + 1)]
     load_view = schedule_range_load(db, target_date, len(days))
@@ -88,8 +89,8 @@ def _auto_schedule(db: Session, target_date: date, actions: list[dict]) -> int:
     for task in candidates:
         if assigned >= MAX_ASSIGNMENTS:
             break
-        last_day = min(task.due_date.date(), target_date + timedelta(days=HORIZON_DAYS))
-        eligible = [d for d in days if d <= last_day and counts[d] < DAY_CAP]
+        first_day = task.start_date.date() if task.start_date else target_date
+        eligible = [d for d in days if first_day <= d <= task.due_date.date() and counts[d] < DAY_CAP]
         if not eligible:
             continue
         best = min(eligible, key=lambda d: (minutes[d], d))

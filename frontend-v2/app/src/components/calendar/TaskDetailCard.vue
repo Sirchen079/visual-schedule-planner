@@ -1,115 +1,241 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
-import DetailDialog from './DetailDialog.vue'
-import { getTask, updateTask, updateSubtask, type Task, type TaskUpdateInput } from '../../api/tasks'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { getTask, updateTask, type Task } from '../../api/tasks'
 import { getTaskEntries, type ScheduleEntry } from '../../api/schedule'
+import { useLocalClock } from '../../stores/clock'
 import { useScheduleStore } from '../../stores/schedule'
 import { useTasksStore } from '../../stores/tasks'
+import { planTime } from '../../utils/taskSchedule'
+import { taskPeriodLabel } from '../../utils/taskRepeat'
 import MarkdownContent from '../LazyMarkdown'
-import { repeatRuleText } from '../../utils/recurrence'
+import AppIcon from '../AppIcon.vue'
+import DetailDialog from './DetailDialog.vue'
+import TaskPlanEditor from './TaskPlanEditor.vue'
+import TaskEditForm from './TaskEditForm.vue'
+import TaskSteps from './TaskSteps.vue'
 
 const props = defineProps<{ taskId: number | null; occurrenceDate?: string | null }>()
-const emit = defineEmits<{ close: [] }>()
-const schedule = useScheduleStore(), tasks = useTasksStore()
-const task = ref<Task | null>(null), entries = ref<ScheduleEntry[]>([])
-const loading = ref(false), saving = ref(false), error = ref(''), actionError = ref(''), entriesError = ref(''), notice = ref('')
-const editor = ref<HTMLDetailsElement | null>(null)
+const emit = defineEmits<{ close: []; scheduled: [entry: ScheduleEntry] }>()
+const schedule = useScheduleStore()
+const tasks = useTasksStore()
+const clock = useLocalClock()
+const task = ref<Task | null>(null)
+const entries = ref<ScheduleEntry[]>([])
+const loading = ref(false)
+const saving = ref(false)
+const error = ref('')
+const actionError = ref('')
+const entriesError = ref('')
+const notice = ref('')
+const mode = ref<'detail' | 'plan' | 'edit'>('detail')
+const editingStep = ref(false)
+const editEntry = ref<ScheduleEntry>()
+const highlighted = ref('')
+const steps = ref<InstanceType<typeof TaskSteps>>()
 let revision = 0
-const form = reactive({ title:'', notes:'', start_date:'', due_date:'', due_time:'', priority:'medium', estimated_minutes:'' })
+const label = computed(() => mode.value === 'edit' ? '编辑任务' :
+  mode.value === 'plan' ? (editEntry.value ? '调整排期' : '安排任务') : '任务详情')
 const statusLabel = computed(() => ({ todo:'待办', doing:'进行中', done:'已完成' }[task.value?.status ?? 'todo']))
-const completed = computed(() => task.value?.subtasks?.filter(s => s.done).length ?? 0)
-const recurrence = computed(() => task.value?.recur_rrule ? repeatRuleText(null, task.value.recur_rrule)
-  : ({ daily:'每天', weekdays:'工作日', weekly:'每周', monthly:'每月' } as Record<string,string>)[task.value?.recur_rule ?? ''] ?? '')
-function fill(t: Task) {
-  Object.assign(form, { title:t.title, notes:t.notes, start_date:t.start_date?.slice(0,10) ?? '', due_date:t.due_date?.slice(0,10) ?? '', due_time:t.due_time ?? '', priority:t.priority, estimated_minutes:t.estimated_minutes == null ? '' : String(t.estimated_minutes) })
+const recurrence = computed(() => task.value && taskPeriodLabel(task.value))
+const later = ref<number[]>([])
+const currentId = computed(() => later.value[later.value.length - 1] ?? props.taskId)
+const successor = computed(() => task.value?.next_task_id ? tasks.items?.find(t => t.id === task.value?.next_task_id) : undefined)
+watch(() => task.value?.next_task_id, id => {
+  if (id && !successor.value && !tasks.loading) void tasks.load()
+})
+const busy = computed(() => saving.value || editingStep.value)
+const occurrence = computed(() => later.value.length ? null : props.occurrenceDate)
+const selectedDay = computed(() => occurrence.value || clock.today)
+const availableDay = computed(() => {
+  const start = task.value?.start_date?.slice(0, 10)
+  return occurrence.value || (start && start > clock.today ? start : clock.today)
+})
+const primaryEntries = computed(() => entries.value.filter(e => e.date === highlighted.value || e.date >= clock.today))
+const pastCount = computed(() => entries.value.length - primaryEntries.value.length)
+const showHistory = ref(false)
+const visibleEntries = computed(() => showHistory.value ? entries.value : primaryEntries.value)
+
+function clearFeedback() {
+  actionError.value = ''
+  notice.value = ''
+}
+function detail(message = '') {
+  mode.value = 'detail'
+  notice.value = message
+  editEntry.value = undefined
+}
+function editPlan(entry?: ScheduleEntry) {
+  clearFeedback()
+  editEntry.value = entry
+  mode.value = 'plan'
+}
+function savedPlan(entry: ScheduleEntry) {
+  entries.value = [...entries.value.filter(e => e.id !== entry.id), entry].sort((a,b) => a.date.localeCompare(b.date))
+  highlighted.value = entry.date
+  detail(`已安排到 ${entry.date} · ${planTime(entry)}`)
+  emit('scheduled', entry)
+}
+function removedPlan(entry: ScheduleEntry) {
+  entries.value = entries.value.filter(e => e.id !== entry.id)
+  highlighted.value = selectedDay.value
+  detail('已移除这次排期，任务仍然保留。')
 }
 async function load() {
-  const id = props.taskId, token = ++revision
-  if (id == null) { task.value = null; return }
-  loading.value = true; error.value = ''; entriesError.value = ''; task.value = null; entries.value = []
-  const [detail, plans] = await Promise.allSettled([getTask(id), getTaskEntries(id)])
+  const id = currentId.value, token = ++revision
+  task.value = null
+  entries.value = []
+  error.value = entriesError.value = ''
+  saving.value = editingStep.value = showHistory.value = false
+  highlighted.value = occurrence.value ?? ''
+  clearFeedback()
+  detail()
+  if (id == null) return
+  loading.value = true
+  const [result, plans] = await Promise.allSettled([getTask(id), getTaskEntries(id)])
   if (token !== revision) return
-  if (detail.status === 'fulfilled') { task.value = detail.value; fill(detail.value) }
-  else error.value = detail.reason instanceof Error ? detail.reason.message : '任务详情加载失败'
+  if (result.status === 'fulfilled') task.value = result.value
+  else error.value = result.reason instanceof Error ? result.reason.message : '任务详情加载失败'
   if (plans.status === 'fulfilled') entries.value = plans.value
-  else entriesError.value = '排期加载失败，请重试。'
+  else entriesError.value = '没有读到排期，请重试。'
   loading.value = false
 }
-watch(() => props.taskId, () => { saving.value = false; actionError.value = ''; notice.value = ''; if (editor.value) editor.value.open = false; void load() }, { immediate:true })
+
+watch(() => props.taskId, () => { later.value = [] })
+watch(currentId, load, { immediate: true })
 onBeforeUnmount(() => { revision++ })
-async function refreshViews() { await Promise.all([schedule.refreshAll(), tasks.refreshAll()]) }
-async function changeStatus() {
-  if (!task.value || saving.value) return
-  const id = task.value.id, token = revision, status = task.value.status === 'done' ? 'todo' : 'done'
-  saving.value = true; actionError.value = ''
-  try {
-    const updated = await updateTask(id, { status })
-    void refreshViews()
-    if (token === revision) { task.value = updated; notice.value = '任务状态已更新。' }
-  } catch(e) { if (token === revision) actionError.value = e instanceof Error ? e.message : '状态更新失败' }
-  finally { if (token === revision) saving.value = false }
+
+function taskSaved(updated: Task) {
+  task.value = updated
+  detail('任务已保存。')
 }
-async function toggleSubtask(id: number, done: boolean) {
-  if (!task.value || saving.value) return
-  const taskId = task.value.id, token = revision
-  saving.value = true; actionError.value = ''
-  try {
-    await updateSubtask(taskId, id, { done: !done })
-    void refreshViews()
-    const updated = await getTask(taskId)
-    if (token === revision) task.value = updated
-  } catch(e) { if (token === revision) actionError.value = e instanceof Error ? e.message : '子任务更新失败，请重新加载确认状态。' }
-  finally { if (token === revision) saving.value = false }
-}
-async function save() {
+async function refreshTask(changeStatus: boolean) {
   if (!task.value || saving.value) return
   const id = task.value.id, token = revision
-  const patch: TaskUpdateInput = {}
-  const values = { title:form.title.trim(), notes:form.notes, due_time:form.due_time || null, priority:form.priority, estimated_minutes:form.estimated_minutes === '' ? null : Number(form.estimated_minutes) }
-  for (const [key,value] of Object.entries(values)) if (value !== task.value[key as keyof Task]) (patch as Record<string, unknown>)[key] = value
-  for (const key of ['start_date','due_date'] as const) if (form[key] !== (task.value[key]?.slice(0,10) ?? '')) patch[key] = form[key] ? `${form[key]}T00:00:00` : null
-  if (!values.title) { actionError.value = '请填写任务标题。'; return }
-  if (!Object.keys(patch).length) { if (editor.value) editor.value.open = false; return }
-  saving.value = true; actionError.value = ''; notice.value = ''
+  const status = task.value.status === 'done' ? 'todo' : 'done'
+  saving.value = true
+  clearFeedback()
   try {
-    const updated = await updateTask(id, patch)
-    void refreshViews()
-    if (token === revision) { task.value = updated; fill(updated); notice.value = '已保存，日历和今日已同步更新。'; if (editor.value) editor.value.open = false }
-  } catch(e) { if (token === revision) actionError.value = e instanceof Error ? e.message : '保存失败，修改内容已保留。' }
-  finally { if (token === revision) saving.value = false }
+    const updated = changeStatus ? await updateTask(id, { status }) : await getTask(id)
+    if (token === revision) {
+      task.value = updated
+      notice.value = changeStatus ? '任务状态已更新。' : ''
+    }
+  } catch (e) {
+    if (token === revision) actionError.value = !changeStatus ? '子任务已保存，详情刷新失败。' :
+      e instanceof Error ? e.message : '状态更新失败'
+  } finally {
+    if (token === revision) saving.value = false
+    void Promise.all([schedule.refreshAll(), tasks.refreshAll()])
+  }
+}
+function close() {
+  if (mode.value !== 'detail') return detail()
+  if (editingStep.value) return steps.value?.cancel()
+  emit('close')
 }
 </script>
 
 <template>
-  <DetailDialog :open="taskId !== null" label="任务详情" @close="emit('close')">
+  <DetailDialog :open="taskId !== null" :label="label" @close="close">
+    <button v-if="later.length && mode === 'detail'" class="action back" :disabled="busy" @click="later.pop()">返回上一期</button>
     <p v-if="loading" class="muted" role="status">正在加载任务…</p>
     <div v-else-if="error" role="alert"><p>{{ error }}</p><button class="action" @click="load">重新加载</button></div>
     <template v-else-if="task">
-      <h2>{{ task.title }}</h2>
-      <div class="task-meta"><span class="status">{{ statusLabel }}</span><span>{{ { high:'高',medium:'中',low:'低' }[task.priority] }}优先级</span><span v-if="task.estimated_minutes">预计 {{ task.estimated_minutes }} 分钟</span><span v-for="tag in task.tags" :key="tag">{{ tag }}</span></div>
-      <dl class="dates"><template v-if="task.start_date"><dt>开始</dt><dd>{{ task.start_date.slice(0,10) }}</dd></template><template v-if="task.due_date"><dt>截止</dt><dd>{{ task.due_date.slice(0,10) }} {{ task.due_time }}</dd></template></dl>
-      <dl v-if="recurrence || task.remind_offsets?.length" class="dates"><template v-if="recurrence"><dt>重复</dt><dd>{{ recurrence }}</dd></template><template v-if="task.remind_offsets?.length"><dt>提醒</dt><dd>{{ task.remind_offsets.map(n => n === 0 ? '截止时' : `提前 ${n} 分钟`).join('、') }}</dd></template></dl>
-      <section v-if="task.notes" class="task-section"><h3>详细说明</h3><MarkdownContent class="full-notes" :content="task.notes" /></section>
-      <section v-if="task.subtasks?.length" class="task-section"><h3>子任务 <span>{{ completed }} / {{ task.subtasks.length }}</span></h3><ul class="subtasks"><li v-for="sub in task.subtasks" :key="sub.id"><label><input type="checkbox" :checked="sub.done" :disabled="saving" @change="toggleSubtask(sub.id, sub.done)" /><span :class="{ done:sub.done }">{{ sub.title }}</span><small v-if="sub.estimated_minutes">{{ sub.estimated_minutes }} 分钟</small></label></li></ul></section>
-      <details class="task-section" :open="entries.some(e => e.date === occurrenceDate)"><summary>全部排期 <span>{{ entries.length }} 次</span></summary><p v-if="entriesError" role="alert">{{ entriesError }} <button @click="load">重新加载</button></p><p v-else-if="!entries.length" class="muted">尚未设置排期。</p><ol v-else class="plans"><li v-for="entry in entries" :key="entry.id" :data-selected="entry.date === occurrenceDate"><div><time>{{ entry.date }}</time><span>{{ entry.start_time || (entry.end_time ? '开始未定' : '全天') }}{{ entry.end_time ? `–${entry.end_time}` : entry.start_time ? ' · 结束未定' : '' }}</span></div><p v-if="entry.note">{{ entry.note }}</p></li></ol></details>
-      <p v-if="actionError" role="alert" class="feedback">{{ actionError }}</p><p v-if="notice" role="status" class="feedback">{{ notice }}</p>
-      <div class="task-actions"><button class="action" :disabled="saving" @click="changeStatus">{{ task.status === 'done' ? '标记为待办' : '标记为完成' }}</button></div>
-      <details ref="editor" class="task-section editor"><summary>编辑任务</summary><form @submit.prevent="save"><fieldset :disabled="saving"><label>任务标题<input v-model="form.title" required maxlength="200" /></label><label>详细说明<textarea v-model="form.notes" rows="6" /></label><div class="fields"><label>开始日期<input v-model="form.start_date" type="date" /></label><label>截止日期<input v-model="form.due_date" type="date" /></label><label>截止时间<input v-model="form.due_time" type="time" /></label><label>预计分钟<input v-model="form.estimated_minutes" type="number" min="0" /></label></div><label>优先级<select v-model="form.priority"><option value="high">高</option><option value="medium">中</option><option value="low">低</option></select></label><div class="task-actions"><button class="action" type="submit">{{ saving ? '保存中…' : '保存修改' }}</button><button type="button" @click="fill(task); if(editor) editor.open=false">取消</button></div></fieldset></form></details>
+      <TaskEditForm v-if="mode === 'edit'" :task="task" @cancel="detail()" @saved="taskSaved" />
+      <template v-else-if="mode === 'plan'">
+        <h2 class="plan-title" :title="task.title">{{ task.title }}</h2>
+        <p v-if="task.due_date" class="deadline">截止 {{ task.due_date.slice(0,10) }} {{ task.due_time }}</p>
+        <TaskPlanEditor :task="task" :entries="entries" :entry="editEntry" :target="{ date: availableDay }"
+          @cancel="detail()" @saved="savedPlan" @removed="removedPlan" />
+      </template>
+      <template v-else>
+        <h2>{{ task.title }}</h2>
+        <div class="task-meta">
+          <span class="status">{{ statusLabel }}</span>
+          <span>{{ { high:'高',medium:'中',low:'低' }[task.priority] }}优先级</span>
+          <span v-if="task.estimated_minutes">预计 {{ task.estimated_minutes }} 分钟</span>
+          <span v-for="tag in task.tags" :key="tag">{{ tag }}</span>
+        </div>
+        <dl v-if="task.start_date || task.due_date || recurrence || task.remind_offsets.length" class="dates">
+          <template v-if="task.start_date"><dt>开始</dt><dd>{{ task.start_date.slice(0,10) }}</dd></template>
+          <template v-if="task.due_date"><dt>截止</dt><dd>{{ task.due_date.slice(0,10) }} {{ task.due_time }}</dd></template>
+          <template v-if="recurrence"><dt>重复</dt><dd>{{ recurrence }}</dd></template>
+          <template v-if="successor"><dt>下一期</dt><dd>{{ successor.due_date?.slice(0,10) }} {{ successor.due_time }}
+            <button class="action" :disabled="busy" @click="later.push(successor.id)">查看下一期</button>
+          </dd></template>
+          <template v-else-if="task.next_task_id && !tasks.loading"><dt>下一期</dt><dd>{{ tasks.error || '已移至回收站' }}</dd></template>
+          <template v-if="task.remind_offsets.length"><dt>提醒</dt><dd>{{ task.remind_offsets.map(n => n === 0 ? '截止时' : `提前 ${n} 分钟`).join('、') }}</dd></template>
+        </dl>
+        <div class="task-actions">
+          <button class="action" data-initial-focus :disabled="busy" @click="clearFeedback(); mode = 'edit'">编辑任务</button>
+          <button class="action" :disabled="busy" @click="refreshTask(true)">{{ task.status === 'done' ? '标记为待办' : '标记为完成' }}</button>
+        </div>
+        <div v-if="actionError" role="alert" class="feedback">{{ actionError }} <button @click="load">重新加载</button></div>
+        <p v-if="notice" role="status" class="feedback">{{ notice }}</p>
+        <section class="task-section">
+          <div class="section-head">
+            <h3>全部排期 <span v-if="entries.length">{{ entries.length }} 次</span></h3>
+            <button v-if="!entriesError" class="action primary" :disabled="busy" @click="editPlan()">
+              <AppIcon name="plus" :size="14" />{{ entries.length ? '新增排期' : '安排时间' }}
+            </button>
+          </div>
+          <p v-if="entriesError" role="alert">{{ entriesError }} <button @click="load">重新加载</button></p>
+          <p v-else-if="!entries.length" class="muted">还没有排期。可以先选日期，稍后再定时间。</p>
+          <ol v-else class="plans">
+            <li v-for="item in visibleEntries" :key="item.id" :data-selected="item.date === (highlighted || selectedDay)">
+              <div>
+                <time>{{ item.date }}</time>
+                <span>{{ planTime(item) }}</span>
+                <p v-if="item.note">{{ item.note }}</p>
+              </div>
+              <button class="action" :aria-label="`调整 ${item.date} 排期`" :disabled="busy" @click="editPlan(item)">调整</button>
+            </li>
+          </ol>
+          <button v-if="pastCount" class="show-history" :aria-expanded="showHistory" @click="showHistory = !showHistory">
+            {{ showHistory ? '收起以往排期' : '查看以往 ' + pastCount + ' 次排期' }}
+          </button>
+        </section>
+        <TaskSteps ref="steps" :task="task" :disabled="saving" @editing="active => { editingStep = active; clearFeedback() }" @changed="refreshTask(false)" />
+        <section v-if="task.notes" class="task-section">
+          <h3>详细说明</h3><MarkdownContent class="full-notes" :content="task.notes" />
+        </section>
+      </template>
     </template>
   </DetailDialog>
 </template>
 
 <style scoped>
-h2 { font-family:var(--serif); font-size:25px; line-height:1.4; font-weight:600; margin:0 0 12px; }
-.task-meta { display:flex; flex-wrap:wrap; gap:12px; align-items:center; font-size:12px; color:var(--paper-ink-3); }
+h2 { font:600 24px/1.4 var(--serif); margin:0 0 12px; }
+.plan-title { overflow:hidden; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; }
+.task-meta,.task-actions,.section-head { display:flex; gap:8px 12px; align-items:center; flex-wrap:wrap; }
+.task-meta { font-size:12px; color:var(--paper-ink-3); }
 .status { padding:3px 8px; background:var(--paper-tint); border:1px solid var(--paper-line); border-radius:7px; color:var(--paper-accent-text); }
-.dates { display:grid; grid-template-columns:44px 1fr; gap:8px; font-size:13px; margin:20px 0; } dt { color:var(--paper-ink-3); } dd { margin:0; font-family:var(--mono); }
-.task-section { border-top:1px solid var(--paper-line); padding-top:16px; margin-top:20px; }
-h3,summary { font-size:13px; font-weight:600; margin:0 0 12px; } summary { cursor:pointer; } h3 span,summary span { margin-left:8px; font-family:var(--mono); color:var(--paper-ink-3); font-weight:400; }
-.full-notes { font-size:14px; line-height:1.8; overflow-wrap:anywhere; } .full-notes :deep(p) { margin:8px 0; } .full-notes :deep(pre) { overflow:auto; } .full-notes :deep(ul),.full-notes :deep(ol) { padding-left:24px; }
-.subtasks,.plans { list-style:none; padding:0; margin:0; } .subtasks label { display:flex; align-items:baseline; gap:10px; padding:8px 0; font-size:14px; cursor:pointer; } .subtasks input { accent-color:var(--paper-accent); flex:none; } .subtasks label span { flex:1; } .subtasks small,.muted { color:var(--paper-ink-3); } .done { text-decoration:line-through; color:var(--paper-ink-3); }
-.plans li { border-left:2px solid var(--paper-line); padding:10px 12px; margin:8px 0; font-size:13px; } .plans li[data-selected='true'] { border-color:var(--paper-accent); background:var(--paper-tint); } .plans li div { display:flex; flex-wrap:wrap; gap:12px; font-family:var(--mono); } .plans p { margin:8px 0 0; white-space:pre-wrap; line-height:1.6; }
-.task-actions { display:flex; gap:16px; align-items:center; margin-top:18px; font-size:13px; } .action { padding:8px 14px; border:1px solid var(--paper-accent); border-radius:7px; color:var(--paper-accent-text); } .action:hover { background:var(--paper-tint); } button:disabled { opacity:.5; cursor:wait; }
-.feedback { font-size:13px; color:var(--paper-accent-text); line-height:1.6; }
-fieldset { border:0; padding:0; margin:0; min-width:0; display:grid; gap:12px; } .editor label { display:grid; gap:5px; font-size:12px; } .editor input,.editor textarea,.editor select { box-sizing:border-box; width:100%; min-width:0; border:1px solid var(--paper-line); border-radius:7px; padding:9px; font:inherit; background:var(--paper-hi); color:var(--paper-ink); } .fields { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+.dates { display:grid; grid-template-columns:44px 1fr; gap:6px; font-size:13px; margin:16px 0; }
+dt,.muted,.deadline { color:var(--paper-ink-3); }
+dd { margin:0; font-family:var(--mono); }
+.task-actions { margin-top:14px; }
+.back { margin-bottom:12px; }
+.task-section { border-top:1px solid var(--paper-line); padding-top:12px; margin-top:16px; }
+.section-head { justify-content:space-between; }
+h3 { font-size:14px; font-weight:600; margin:0; }
+h3 span { margin-left:8px; font:12px var(--mono); color:var(--paper-ink-3); }
+.full-notes { font-size:14px; line-height:1.8; overflow-wrap:anywhere; }
+.full-notes :deep(p) { margin:8px 0; }
+.full-notes :deep(pre) { overflow:auto; }
+.full-notes :deep(ul),.full-notes :deep(ol) { padding-left:24px; }
+.plans { list-style:none; padding:0; margin:10px 0 0; }
+.plans li { display:flex; gap:8px; justify-content:space-between; align-items:center; border-left:2px solid var(--paper-line); padding:7px 10px; margin:6px 0; font-size:13px; }
+.plans li[data-selected='true'] { border-color:var(--paper-accent); background:var(--paper-tint); }
+.plans li div { display:flex; flex:1; min-width:0; flex-wrap:wrap; gap:4px 12px; font-family:var(--mono); }
+.plans p { flex-basis:100%; margin:0; font:13px/1.6 var(--sans); white-space:pre-wrap; }
+.action { display:inline-flex; align-items:center; gap:5px; padding:7px 12px; border:1px solid var(--paper-line); border-radius:7px; color:var(--paper-ink-2); font-size:13px; background:var(--paper-hi); }
+.action:hover { border-color:var(--paper-accent); color:var(--paper-accent-text); }
+.primary { color:var(--paper-hi); background:var(--paper-accent-text); border-color:transparent; }
+.primary:hover { background:var(--paper-ink-2); color:var(--paper-hi); }
+button:disabled { opacity:.5; cursor:default; }
+button:focus-visible { outline:2px solid var(--paper-accent-text); outline-offset:2px; }
+.feedback,.deadline,.muted,[role=alert] { font-size:13px; line-height:1.6; margin:10px 0; }
+.deadline { margin-bottom:18px; }
+.feedback,.show-history,[role=alert] { color:var(--paper-accent-text); }
+.show-history { font-size:12px; padding:8px 0; }
 </style>

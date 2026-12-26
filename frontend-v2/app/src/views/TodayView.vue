@@ -1,59 +1,66 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { useElementSize, useIntervalFn } from '@vueuse/core'
+import { useElementSize } from '@vueuse/core'
+import { useLocalClock } from '../stores/clock'
 import { useScheduleStore } from '../stores/schedule'
-import type { ConflictItem, EventDetail, EventOccurrence, EventSlot, FreeSlot } from '../api/schedule'
+import type { ConflictItem, EventDetail, EventSlot, FreeSlot } from '../api/schedule'
 import AppIcon from '../components/AppIcon.vue'
 import TaskCreator from '../components/TaskCreator.vue'
 import { useTasksStore } from '../stores/tasks'
+import type { Task } from '../api/tasks'
 import { remainingSlots, todayEntries } from '../utils/today'
 import TaskDetailCard from '../components/calendar/TaskDetailCard.vue'
-import EventCreatedNotice from '../components/calendar/EventCreatedNotice.vue'
+import TaskPlanner from '../components/calendar/TaskPlanner.vue'
+import SlotTarget from '../components/calendar/SlotTarget.vue'
+import ScheduleNotice from '../components/calendar/ScheduleNotice.vue'
 import EventDetailCard from '../components/calendar/EventDetailCard.vue'
 import AgendaExtras from '../components/calendar/AgendaExtras.vue'
 import { fitsCalendarAxis, occurrenceRange, occurrenceLanes } from '../utils/eventPlacement'
-import { hmToMinutes, hourLines, minutesToHm, nowPercent, toIsoDate } from '../utils/date'
+import { addDays, hmToMinutes, hourLines, minutesToHm, nowPercent, toIsoDate } from '../utils/date'
 
 const schedule = useScheduleStore()
 const tasks = useTasksStore()
 const creatingTask = ref(false)
 const newSlot = ref<EventSlot | null>(null)
-const createdEvent = ref<EventDetail | null>(null)
+const created = ref<EventDetail | Task | null>(null)
 
 function openCreator(slot?: FreeSlot) {
   const start = slot && hmToMinutes(slot.start)
   newSlot.value = { date: toIsoDate(new Date()), start_time: slot?.start,
     end_time: start == null ? undefined : minutesToHm(start + 30) }
-  createdEvent.value = null
+  created.value = null
 }
-function eventCreated(event: EventDetail) {
+function showCreated(item: EventDetail | Task) {
+  planner.value?.dismiss()
   newSlot.value = null
-  createdEvent.value = event
+  if ('due_date' in item) creatingTask.value = false
+  created.value = item
 }
-const selectedItem = ref<EventOccurrence | null>(null)
-function openItem(item: EventOccurrence): void {
-  createdEvent.value = null
+function viewCreated() {
+  const item = created.value
+  if (item) openItem('due_date' in item ? { task_id:item.id, date:item.due_date?.slice(0,10) } :
+    { event_id:item.id, date:item.date })
+}
+const planner = ref<InstanceType<typeof TaskPlanner>>()
+type Selection = { task_id?: number | null; event_id?: number | null; date?: string | null }
+const selectedItem = ref<Selection | null>(null)
+function openItem(item: Selection): void {
+  created.value = null
   selectedItem.value = item
 }
 
-/** 本地时钟（30s 粒度足够「现在」指示与进行中判定） */
-const now = ref(new Date())
-useIntervalFn(() => (now.value = new Date()), 30_000)
+const clock = useLocalClock()
+const now = computed(() => clock.now)
 
-const nowPctRaw = computed(() => nowPercent(now.value))
-/** 轴外（凌晨/深夜）钳制到轴端显示，保证「现在」指示永不消失 */
-const nowPct = computed(() => (nowPctRaw.value === null ? (now.value.getHours() < 8 ? 0 : 100) : nowPctRaw.value))
-const clockText = computed(() => {
-  const d = now.value
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
-})
+const nowPct = computed(() => nowPercent(now.value))
+const clockText = computed(() => clock.time)
 const longDate = computed(() => {
   const d = now.value
   const wd = '日一二三四五六'[d.getDay()]
   return `${d.getFullYear()} 年 ${d.getMonth() + 1} 月 ${d.getDate()} 日 · 星期${wd}`
 })
 
-const nowMinutes = computed(() => now.value.getHours() * 60 + now.value.getMinutes())
+const nowMinutes = computed(() => clock.minutes)
 const entries = computed(() => todayEntries(schedule.today ?? [], schedule.todayDate, nowMinutes.value))
 const freeSlots = computed(() => remainingSlots(schedule.freeSlots ?? [], nowMinutes.value))
 const axis = ref<HTMLElement | null>(null)
@@ -89,7 +96,7 @@ const daySummary = computed(() => {
   return stats.value.total ? '今天的安排已结束' : '今天还没有安排'
 })
 
-const hourTicks = hourLines()
+const hourTicks = computed(() => hourLines(nowPct.value, axisHeight.value))
 
 /** 当天冲突提示和空闲时段。 */
 
@@ -130,8 +137,8 @@ onMounted(() => {
         <div class="np-date">{{ longDate }}</div>
         <button v-if="nextEntry" class="np-next" @click="openItem(nextEntry.source)">
           <span class="nx-label">{{ nextEntry.source.kind === 'task_due' ? '即将截止' : '下一项' }}</span>
-          <span class="nx-title">{{ nextEntry.source.title }}</span>
-          <span class="nx-meta">{{ nextEntry.start }}<template v-if="nextEntry.location"> · {{ nextEntry.location }}</template></span>
+          <span class="nx-title" :title="nextEntry.source.title">{{ nextEntry.source.title }}</span>
+          <span class="nx-meta" :title="nextEntry.location">{{ nextEntry.start }}<template v-if="nextEntry.location"> · {{ nextEntry.location }}</template></span>
           <span class="nx-wait">{{ nextEntry.wait }}</span>
         </button>
         <div v-else-if="stats.total || schedule.error || schedule.loadingToday" class="np-next np-free">{{ daySummary }}</div>
@@ -156,19 +163,14 @@ onMounted(() => {
           <span class="cf-toggle">{{ conflictsOpen ? '收起' : '展开' }}</span>
         </button>
         <template v-if="conflictsOpen">
-          <div v-for="(pair, pairIndex) in schedule.todayConflictPairs" :key="pairIndex" class="cf-list">
-            <div v-for="(it, i) in pair.items" :key="`${it.event_id ?? it.entry_id ?? it.task_id ?? 'x'}-${i}`" class="cf-item">
+          <div v-for="(pair, pairIndex) in [...schedule.todayConflictPairs, ...schedule.upcomingConflictDays]" :key="pairIndex" class="cf-list">
+            <span v-if="pair.date !== clock.today" class="cf-up-label">{{ shortDate(pair.date) }}</span>
+            <button v-for="(it, i) in pair.items" :key="`${it.event_id ?? it.entry_id ?? it.task_id ?? 'x'}-${i}`" class="cf-item"
+              :title="`查看${conflictKind(it)} · ${it.title}`" @click="openItem({ ...it, date: pair.date })">
               <span class="cf-time">{{ it.start_time ?? '--:--' }}–{{ it.end_time ?? '--:--' }}</span>
               <span class="cf-kind">{{ conflictKind(it) }}</span>
               <span class="cf-title">{{ it.title }}</span>
-            </div>
-          </div>
-          <div v-if="schedule.upcomingConflictDays.length > 0" class="cf-upcoming">
-            <div class="cf-up-label">未来 6 天</div>
-            <div v-for="(d, i) in schedule.upcomingConflictDays" :key="i" class="cf-item">
-              <span class="cf-time">{{ shortDate(d.date) }}</span>
-              <span class="cf-title">{{ d.items.map((it) => it.title).join('、') }}</span>
-            </div>
+            </button>
           </div>
         </template>
       </div>
@@ -199,14 +201,18 @@ onMounted(() => {
           <button class="retry" @click="schedule.loadFreeSlots()">重试</button>
         </template>
         <div v-else-if="freeSlots.length" class="tf-slots">
-          <button v-for="slot in freeSlots" :key="slot.start" class="tf-slot" title="从这里开始安排 30 分钟，可调整时间" @click="openCreator(slot)">
-            <span class="tfs-time">{{ slot.start }}–{{ slot.end }}</span>
-            <span class="tfs-min">{{ slot.minutes }} 分钟</span>
-            <AppIcon name="plus" :size="14" />
-          </button>
-          <span class="tf-tip">点击时段安排日程</span>
+          <div v-for="slot in freeSlots" :key="slot.start" class="tf-item">
+            <button class="tf-slot" :aria-label="`${slot.start}–${slot.end} 新建日程`" title="从这里开始安排 30 分钟，可调整时间" @click="openCreator(slot)">
+              <span class="tfs-time">{{ slot.start }}–{{ slot.end }}</span>
+              <span class="tfs-min">{{ slot.minutes }} 分钟</span>
+            </button>
+            <button class="tf-task" :aria-label="`${slot.start}–${slot.end} 安排任务`" @click="planner?.open(clock.today,slot)">安排任务</button>
+          </div>
+          <span class="tf-tip">点时间可新建日程</span>
         </div>
-        <div v-else class="tf-line">今天的工作时段内，已无连续 30 分钟的空闲。</div>
+        <div v-else class="tf-line">今天的工作时段内，已无连续 30 分钟的空闲。
+          <button class="tf-task" @click="planner?.open(addDays(clock.today, 1))">安排明天的任务</button>
+        </div>
       </div>
 
       <div v-if="schedule.loadingToday && schedule.today === null" class="tv-foot" role="status">正在加载…</div>
@@ -219,15 +225,17 @@ onMounted(() => {
 
     <!-- 右：当日时间轴 -->
     <div class="tv-main">
-      <TaskCreator :open="creatingTask" today @created="creatingTask = false" @cancel="creatingTask = false" />
+      <ScheduleNotice v-if="created" :key="created.id" :item="created" @open="viewCreated" @close="created = null" />
+      <TaskPlanner ref="planner" @scheduled="created = null" @view="openItem" />
+      <TaskCreator :open="creatingTask" today @created="showCreated" @cancel="creatingTask = false" />
       <div v-if="creatingTask && tasks.actionError" class="tv-error" role="alert">{{ tasks.actionError }}</div>
-      <EventCreatedNotice v-if="createdEvent" :event="createdEvent" @close="createdEvent = null" />
       <AgendaExtras :items="otherEntries.map(e => e.source)" expanded :paper="false" :show-date="false" @open="openItem" />
       <div class="tv-axis">
         <div class="gutter">
           <span v-for="t in hourTicks" :key="t.hm" :style="{ top: `${t.pct}%` }">{{ t.hm }}</span>
         </div>
         <div ref="axis" class="col" :data-empty="!timedEntries.length">
+          <SlotTarget :key="clock.today" :date="clock.today" @create="newSlot = $event; created = null" />
           <!-- 日程块 -->
           <template v-for="e in timedEntries" :key="e.key">
             <div
@@ -243,12 +251,11 @@ onMounted(() => {
             </div>
           </template>
 
-          <!-- 现在指示线（轴内实时定位；轴外钳制到轴端，深宵不消失） -->
+          <!-- 轴外仅在时钟面板显示当前时间 -->
           <div
             v-if="nowPct !== null"
             class="nowline"
             :style="{ top: `${nowPct}%` }"
-            :data-clamped="nowPctRaw === null ? '' : null"
           >
             <span class="nl-dot" />
             <span class="nl-label">{{ clockText }}</span>
@@ -257,7 +264,7 @@ onMounted(() => {
           <!-- 空态 -->
           <div v-if="!schedule.loadingToday && !schedule.error && !entries.length && !creatingTask" class="tv-empty">
             <div class="te-mark">今天还没有安排</div>
-            <p class="te-line">可以先记一件今天要做的事。</p>
+            <p class="te-line">拖动空白时间格新建日程，或先记一件待办。</p>
             <button class="today-action" @click="creatingTask = true"><AppIcon name="plus" :size="14" />添加今日任务</button>
           </div>
         </div>
@@ -265,7 +272,7 @@ onMounted(() => {
     </div>
     <TaskDetailCard :task-id="selectedItem?.task_id ?? null" :occurrence-date="selectedItem?.date" @close="selectedItem = null" />
     <EventDetailCard :event-id="selectedItem?.event_id ?? null" :occurrence-date="selectedItem?.date" :new-slot="newSlot"
-      @created="eventCreated" @close="selectedItem = null; newSlot = null" />
+      @created="showCreated" @close="selectedItem = null; newSlot = null" />
   </section>
 </template>
 
@@ -279,7 +286,7 @@ onMounted(() => {
 .today-action.primary { background: var(--btn-new-bg); border-color: transparent; color: var(--btn-new-text); font-weight: 600; }
 .today-action.primary:hover { background: var(--btn-new-bg-hover); }
 .today-action:hover { border-color: var(--amber-border); }
-.created { margin-bottom: 8px; }
+.tv-main :deep(.notice) { position:sticky; top:-18px; margin-bottom:8px; background:var(--bg-app); z-index:4; }
 .creator { margin-bottom: 14px; }
 .deadline-alert { color: var(--terra-soft); font-size: 12px; margin-top: 8px; }
 .cf-list + .cf-list { border-top: 1px dashed var(--terra-dashed); padding-top: 8px; }
@@ -354,12 +361,19 @@ button.np-next:hover .nx-title { color: var(--amber-soft); }
   color: var(--amber-dim);
 }
 .nx-title {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
   font-size: 13.5px;
   font-weight: 600;
   color: var(--ink);
   line-height: 1.4;
 }
 .nx-meta {
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
   font-family: var(--mono);
   font-size: 11.5px;
   color: var(--ink-3);
@@ -370,6 +384,7 @@ button.np-next:hover .nx-title { color: var(--amber-soft); }
 }
 
 .tv-stats {
+  flex: none;
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   border: 1px solid var(--line);
@@ -481,10 +496,14 @@ button.np-next:hover .nx-title { color: var(--amber-soft); }
 }
 .cf-item {
   display: flex;
-  align-items: baseline;
-  gap: 8px;
+  align-items: center;
+  text-align: left;
+  gap: 6px;
   min-width: 0;
+  padding: 6px 0;
+  flex-wrap: wrap;
 }
+.cf-item:hover .cf-title { text-decoration:underline; }
 .cf-time {
   flex: none;
   font-family: var(--mono);
@@ -504,17 +523,8 @@ button.np-next:hover .nx-title { color: var(--amber-soft); }
 .cf-title {
   color: var(--ink-2);
   font-size: 12.5px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.cf-upcoming {
-  margin-top: 6px;
-  padding-top: 8px;
-  border-top: 1px solid var(--line);
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
+  overflow-wrap: anywhere;
+  flex: 1 0 80px;
 }
 .cf-up-label {
   font-family: var(--mono);
@@ -545,16 +555,22 @@ button.np-next:hover .nx-title { color: var(--amber-soft); }
   flex-direction: column;
   gap: 5px;
 }
-.tf-slot:hover { background: var(--amber-wash); }
+.tf-item { display:flex; align-items:center; gap:6px; }
+.tf-item + .tf-item { border-top:1px solid var(--line); padding-top:5px; }
+.tf-slot:hover,.tf-task:hover { background:var(--amber-wash); }
+.tf-task { color:var(--amber-soft); font-size:12px; padding:7px 8px; border:1px solid var(--line-2); border-radius:var(--radius-s); flex:none; }
+.tf-line .tf-task { margin-top:8px; display:block; }
 .tf-tip { color: var(--ink-3); font-size: 11.5px; }
 .tf-slot {
   display: flex;
+  flex:1;
+  flex-wrap:wrap;
   padding: 6px 4px;
   border-radius: var(--radius-s);
   color: var(--amber-dim);
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 2px 6px;
 }
 .tfs-time {
   font-family: var(--mono);
@@ -574,6 +590,15 @@ button.np-next:hover .nx-title { color: var(--amber-soft); }
 .tf-line[data-tone='error'] {
   font-style: normal;
   color: var(--terra-soft);
+}
+
+@media (max-height:680px) {
+  .tv-side { gap:10px; padding-block:12px; }
+  .now-panel, .tv-free { padding:12px 14px; }
+  .np-clock { font-size:34px; }
+  .np-kicker { display:none; }
+  .np-next { margin-top:9px; padding-top:8px; }
+  .st-row { padding:8px 4px; }
 }
 
 /* ---- 右栏：当日时间轴（与纸质周历同轴 08:00–21:00） ---- */
@@ -613,6 +638,11 @@ button.np-next:hover .nx-title { color: var(--amber-soft); }
   min-height: 0;
 }
 
+.col .slot-target {
+  --slot-color:var(--amber-soft);
+  --slot-wash:var(--amber-wash);
+  --slot-bg:var(--bg-raise);
+}
 .ev {
   position: absolute;
   left: 12px;
@@ -714,12 +744,8 @@ button.np-next:hover .nx-title { color: var(--amber-soft); }
   padding: 1px 6px;
   line-height: 1.4;
 }
-.nowline[data-clamped] {
-  border-top-style: dashed;
-  opacity: 0.75;
-}
-
 .tv-empty {
+  pointer-events:none;
   position: absolute;
   display: flex;
   flex-direction: column;
@@ -736,6 +762,8 @@ button.np-next:hover .nx-title { color: var(--amber-soft); }
   padding-block: 18px;
   border-radius: var(--radius-l);
 }
+.tv-empty button { pointer-events:auto; }
+.col:has(.slot-marker.dragging) .tv-empty { visibility:hidden; }
 .te-mark {
   font-family: var(--serif);
   font-size: 22px;

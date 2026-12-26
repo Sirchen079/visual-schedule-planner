@@ -116,6 +116,35 @@ def test_day_cap_two_stops_full_day(db):
     assert e.date == date.today() + timedelta(days=1)   # 今天满员 → 顺延到负载最轻的明天
 
 
+@freeze_time("2026-12-27 08:05:00")
+def test_respects_start_and_includes_whole_last_day(db):
+    enable(db)
+    db.add_all([
+        Task(title="月底才能开始", start_date=datetime(2026, 12, 31), due_date=datetime(2027, 1, 1)),
+        Task(title="最后一天有时间", due_date=datetime(2027, 1, 3, 14)),
+        Task(title="窗口外", due_date=datetime(2027, 1, 4)),
+        Task(title="开始晚于截止", start_date=datetime(2027, 1, 2), due_date=datetime(2026, 12, 29)),
+    ])
+    db.commit()
+    out = autopilot.run_autopilot(db, None, date.today())
+    assert [(a["title"], a["date"]) for a in out["actions"]] == [
+        ("月底才能开始", "2026-12-31"), ("最后一天有时间", "2026-12-27")]
+
+
+@freeze_time("2026-12-27 08:05:00")
+def test_earlier_deadline_precedes_whole_day_when_capacity_limited(db):
+    enable(db)
+    today = datetime(2026, 12, 27)
+    db.add_all([
+        Task(title="整天", due_date=today, priority="high"),
+        Task(title="下午", due_date=today, due_time="16:30"),
+        Task(title="上午", due_date=today.replace(hour=9)),
+    ])
+    db.commit()
+    out = autopilot.run_autopilot(db, None, date.today())
+    assert [a["title"] for a in out["actions"]] == ["上午", "下午"]
+
+
 @freeze_time("2026-09-04 08:05:00")
 def test_max_assignments_limit(db):
     now = datetime.now()

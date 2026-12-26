@@ -19,6 +19,7 @@ import { CHAT_FOCUS_KEY, registerEscLayer, type ChatFocusRegistry } from './comp
 import { useConversationStore } from './stores/conversation'
 import { useRunStore } from './stores/run'
 import { useScheduleStore } from './stores/schedule'
+import { useLocalClock } from './stores/clock'
 import { useNotificationsStore } from './stores/notifications'
 import { useFocusStore } from './stores/focus'
 import { useTasksStore } from './stores/tasks'
@@ -59,18 +60,13 @@ const headTitle = computed(() => {
 })
 
 /** 内容头：今日页挂日期，其余挂一句话说明。 */
-const localNow = ref(new Date())
+const localClock = useLocalClock()
 let clockTimer: ReturnType<typeof setInterval> | null = null
-function refreshLocalClock() { localNow.value = new Date() }
+function refreshLocalClock() { localClock.sync() }
 const WEEKDAYS = ['日', '一', '二', '三', '四', '五', '六']
 const headNote = computed(() => {
-  const now = localNow.value
+  const now = localClock.now
   return `${now.getMonth() + 1} 月 ${now.getDate()} 日 星期${WEEKDAYS[now.getDay()]}`
-})
-
-const clock = computed(() => {
-  const n = localNow.value
-  return `${String(n.getHours()).padStart(2, '0')}:${String(n.getMinutes()).padStart(2, '0')}`
 })
 
 const conversationStore = useConversationStore()
@@ -117,7 +113,13 @@ const habitsStore = useHabitsStore()
 const journalStore = useJournalStore()
 const libraryStore = useLibraryStore()
 
-watch(() => localNow.value.toDateString(), () => { void scheduleStore.loadToday() })
+watch(() => localClock.today, () => {
+  void scheduleStore.loadToday()
+  if (tasksStore.range || tasksStore.loadingRange) void tasksStore.loadRange()
+  void habitsStore.refreshAll()
+  void focusStore.refreshToday()
+  if (focusStore.logs || focusStore.logsLoading) void focusStore.loadLogs()
+})
 
 function refreshDesktopTasks() {
   void scheduleStore.refreshAll()
@@ -297,7 +299,7 @@ watch(
         <RouterView />
       </div>
       <footer class="workspace-foot">
-        <span class="clock">{{ clock }}</span>
+        <span class="clock">{{ localClock.time }}</span>
         <WelcomeRestNotice />
         <span class="storage" title="记录保存在本机。使用外部 AI 时，相关消息和附件会发送给所配置的模型服务。">本地保存 · AI 按需连接</span>
         <FocusBar />
@@ -409,7 +411,7 @@ watch(
   .nav-settings-label { display: none; }
 }
 @media (max-height: 629px) {
-  .rail { --nav-h: 32px; --nav-gap: 2px; }
+  .rail { --nav-h: 32px; --nav-gap: 1px; }
   .logo, .logo img { width: 28px; height: 28px; }
 }
 .spacer {

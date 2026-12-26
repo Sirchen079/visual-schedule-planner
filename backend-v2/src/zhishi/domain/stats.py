@@ -5,6 +5,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 from zhishi.domain.models import Task
+from zhishi.domain.tasks.deadlines import deadline_minute
 
 
 # ---- typed 响应面（openapi 200 schema 定型；字段即各函数回包实形） ----
@@ -56,15 +57,16 @@ def _active(db: Session) -> list[Task]:
 
 def summary(db: Session) -> dict:
     tasks = _active(db)
-    now = datetime.now()
-    week = now + timedelta(days=7)
+    now = datetime.now().replace(second=0, microsecond=0)
+    week_end = now.date() + timedelta(days=7)
+    deadlines = [deadline_minute(t) for t in tasks if t.status != "done" and t.due_date]
     return {
         "todo": sum(1 for t in tasks if t.status == "todo"),
         "doing": sum(1 for t in tasks if t.status == "doing"),
         "done": sum(1 for t in tasks if t.status == "done"),
-        "overdue": sum(1 for t in tasks if t.due_date and t.due_date < now and t.status != "done"),
-        "due_today": sum(1 for t in tasks if t.due_date and t.due_date.date() == now.date()),
-        "due_7d": sum(1 for t in tasks if t.due_date and now <= t.due_date <= week),
+        "overdue": sum(1 for due in deadlines if due < now),
+        "due_today": sum(1 for due in deadlines if due >= now and due.date() == now.date()),
+        "due_7d": sum(1 for due in deadlines if due >= now and due.date() < week_end),
     }
 
 
@@ -99,15 +101,16 @@ def by_priority(db: Session) -> list[dict]:
 def risk(db: Session, limit: int = 10) -> list[dict]:
     """规则分：逾期 50 起（每满 1 天 +5，至 +20）；2 天内截止且进度<半 30；
     进行中停滞 3 天 20；高优且无截止无排期 15。"""
-    now = datetime.now()
+    now = datetime.now().replace(second=0, microsecond=0)
     out = []
     for t in _active(db):
         if t.status == "done":
             continue
         score = 0
-        if t.due_date and t.due_date < now:
-            score = 50 + min(20, int((now - t.due_date).total_seconds() // 86400) * 5)
-        elif t.due_date and t.due_date <= now + timedelta(days=2) and t.progress < 50:
+        due = deadline_minute(t)
+        if due and due < now:
+            score = 50 + min(20, (now - due).days * 5)
+        elif due and due <= now + timedelta(days=2) and t.progress < 50:
             score = 30
         elif t.status == "doing" and now - t.updated_at > timedelta(days=3):
             score = 20

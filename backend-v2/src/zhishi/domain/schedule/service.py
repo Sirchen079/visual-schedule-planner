@@ -3,11 +3,24 @@ day/month/range 聚合视图供前端与AI 排程共用。"""
 from __future__ import annotations
 import json
 from collections import defaultdict
-from datetime import date, timedelta
+from datetime import date, datetime, time as dtime, timedelta
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 from zhishi.domain.models import Task, TaskScheduleEntry
-from zhishi.domain.schedule.schemas import ScheduleEntryCreate, ScheduleEntryUpdate
+from zhishi.domain.schedule.schemas import ScheduledTaskCreate, ScheduleEntryCreate, ScheduleEntryUpdate
+from zhishi.domain.tasks.schemas import TaskCreate
+from zhishi.domain.tasks.deadlines import deadline_time
+from zhishi.domain.tasks.service import create_task
+
+
+class EntryAlreadyExists(ValueError):
+    def __init__(self, day: date):
+        super().__init__(f"这项任务在 {day} 已有排期。请调整当天的排期，或选择其他日期。")
+
+
+def _check_times(start: str | None, end: str | None) -> None:
+    if start and end and end <= start:
+        raise ValueError('同一天的结束时间须晚于开始时间。调整排期时请核对起止时间。')
 
 
 def entry_for_day(db: Session, task_id: int, day: date) -> TaskScheduleEntry | None:
@@ -17,17 +30,17 @@ def entry_for_day(db: Session, task_id: int, day: date) -> TaskScheduleEntry | N
 
 def assign_task_to_day(db: Session, task_id: int, day: date, *,
                        start_time: str | None = None, end_time: str | None = None,
-                       source: str = "manual", note: str = "", commit: bool = True) -> TaskScheduleEntry:
+                       source: str = "manual", note: str = "", commit: bool = True,
+                       create_only: bool = False) -> TaskScheduleEntry:
     task = db.get(Task, task_id)
     if task is None or task.deleted_at is not None:
         raise LookupError(f"task {task_id} 不存在")
     entry = entry_for_day(db, task_id, day)
-    if source == 'ai':
-        slot = ScheduleEntryCreate(task_id=task_id, date=day, start_time=start_time, end_time=end_time)
-        start = slot.start_time or (entry and entry.start_time)
-        end = slot.end_time or (entry and entry.end_time)
-        if start and end and end <= start:
-            raise ValueError('同一天的结束时间须晚于开始时间。调整排期时请核对起止时间。')
+    if entry is not None and create_only:
+        raise EntryAlreadyExists(day)
+    slot = ScheduleEntryCreate(task_id=task_id, date=day, start_time=start_time, end_time=end_time)
+    _check_times(slot.start_time or (entry and entry.start_time),
+                 slot.end_time or (entry and entry.end_time))
     if entry is None:
         entry = TaskScheduleEntry(task_id=task_id, date=day, source=source)
         db.add(entry)
@@ -46,12 +59,25 @@ def assign_task_to_day(db: Session, task_id: int, day: date, *,
     return entry
 
 
+def create_scheduled_task(db: Session, data: ScheduledTaskCreate) -> TaskScheduleEntry:
+    """沿用两个领域操作的同一个事务。首次排期写入成功后一起提交。"""
+    task = create_task(db, TaskCreate(title=data.title), commit=False)
+    return assign_task_to_day(db, task.id, data.date, start_time=data.start_time,
+                              end_time=data.end_time, note=data.note)
+
+
 def update_entry(db: Session, entry_id: int, patch: ScheduleEntryUpdate) -> TaskScheduleEntry:
     entry = db.get(TaskScheduleEntry, entry_id)
     if entry is None:
         raise LookupError(f"entry {entry_id} 不存在")
-    for key, value in patch.model_dump(exclude_none=True).items():
-        setattr(entry, key, value)
+    if patch.date and patch.date != entry.date and entry_for_day(db, entry.task_id, patch.date):
+        raise EntryAlreadyExists(patch.date)
+    # 时间字段缺省时保留原值，显式 null 表示清空，支持改回只排日期。
+    changes = patch.model_dump(exclude_unset=True)
+    _check_times(changes.get("start_time", entry.start_time), changes.get("end_time", entry.end_time))
+    for key, value in changes.items():
+        if value is not None or key in ("start_time", "end_time"):
+            setattr(entry, key, value)
     db.commit()
     db.refresh(entry)
     return entry
@@ -84,12 +110,11 @@ def list_entries(db: Session, *, task_id: int | None = None,
 
 
 def _entries_between(db: Session, start: date, end: date) -> list[tuple[TaskScheduleEntry, Task]]:
-    stmt = (select(TaskScheduleEntry)
+    stmt = (select(TaskScheduleEntry, Task)
             .join(Task, Task.id == TaskScheduleEntry.task_id)
             .where(Task.deleted_at.is_(None),
-                   TaskScheduleEntry.date >= start, TaskScheduleEntry.date <= end)
-            .options(selectinload(TaskScheduleEntry.task).selectinload(Task.tags)))
-    return [(e, e.task) for e in db.scalars(stmt)]
+                   TaskScheduleEntry.date >= start, TaskScheduleEntry.date <= end))
+    return [(entry, task) for entry, task in db.execute(stmt)]
 
 
 def task_entries(db: Session, task_id: int) -> list[TaskScheduleEntry]:
@@ -101,15 +126,32 @@ def task_entries(db: Session, task_id: int) -> list[TaskScheduleEntry]:
                            .order_by(TaskScheduleEntry.date, TaskScheduleEntry.start_time, TaskScheduleEntry.id)))
 
 
+def booked_minutes(item: dict) -> int:
+    """优先使用当次起止时间，只定日期或单端时间时才使用任务预估。"""
+    start, end = item["start_time"], item["end_time"]
+    if start and end and start < end:
+        a, b = dtime.fromisoformat(start), dtime.fromisoformat(end)
+        return (b.hour - a.hour) * 60 + b.minute - a.minute
+    return item["estimated_minutes"] or 0
+
+
+def scheduled_tasks(db: Session, start: date, end: date) -> dict[date, list[dict]]:
+    grouped = defaultdict(list)
+    for entry, task in _entries_between(db, start, end):
+        grouped[entry.date].append({
+            "entry_id": entry.id, "task_id": task.id, "title": task.title,
+            "start_time": entry.start_time, "end_time": entry.end_time,
+            "estimated_minutes": task.estimated_minutes, "source": entry.source, "note": entry.note,
+        })
+    for items in grouped.values():
+        items.sort(key=lambda item: item["start_time"] or "99:99")
+    return grouped
+
+
 def day_schedule(db: Session, day: date) -> dict:
-    pairs = _entries_between(db, day, day)
-    items = [{"entry_id": e.id, "task_id": t.id, "title": t.title,
-              "start_time": e.start_time, "end_time": e.end_time,
-              "estimated_minutes": t.estimated_minutes, "source": e.source, "note": e.note}
-             for e, t in pairs]
+    items = scheduled_tasks(db, day, day).get(day, [])
     return {"date": day.isoformat(),
-            "tasks": sorted(items, key=lambda x: (x["start_time"] or "99:99")),
-            "total_estimated_minutes": sum(i["estimated_minutes"] or 0 for i in items)}
+            "tasks": items, "total_estimated_minutes": sum(map(booked_minutes, items))}
 
 
 def month_schedule(db: Session, year: int, month: int) -> list[dict]:
@@ -128,7 +170,7 @@ def month_schedule(db: Session, year: int, month: int) -> list[dict]:
 
 
 def range_load(db: Session, start: date, days: int) -> dict[str, dict]:
-    """排程负载视图（AI 排程输入）：每日任务明细 + 预估总时长。"""
+    """每日任务明细保留原预估，总时长按当次排期计算。"""
     end = start + timedelta(days=days - 1)
     by_date: dict[date, list[dict]] = defaultdict(list)
     for e, t in _entries_between(db, start, end):
@@ -137,7 +179,7 @@ def range_load(db: Session, start: date, days: int) -> dict[str, dict]:
                                 "estimated_minutes": t.estimated_minutes})
     return {d.isoformat(): {
         "items": by_date.get(d, []),
-        "estimated_minutes": sum(i["estimated_minutes"] or 0 for i in by_date.get(d, [])),
+        "estimated_minutes": sum(map(booked_minutes, by_date.get(d, []))),
     } for d in _daterange(start, end)}
 
 
@@ -149,7 +191,6 @@ def _daterange(start: date, end: date):
 
 
 # ---- 独立日程 events ----
-from datetime import datetime, time as dtime
 from dateutil.rrule import rrulestr
 from zhishi.domain.models import Event
 from zhishi.domain.schedule.schemas import EventCreate, EventUpdate
@@ -207,25 +248,27 @@ def delete_event(db: Session, event_id: int) -> None:
     db.commit()
 
 
+def occurrence_dates(anchor: date, rrule: str, start: date, end: date) -> list[date]:
+    """日历、提醒和编辑预览共用闭区间内的出现日期。COUNT 从系列首日计算。"""
+    rule = rrulestr(rrule, dtstart=datetime.combine(anchor, dtime.min))
+    return [dt.date() for dt in rule.between(
+        datetime.combine(start, dtime.min), datetime.combine(end, dtime.max), inc=True)]
+
+
 def _expand_one(event: Event, start: date, end: date) -> list[date]:
-    """单个 event 在 [start,end] 内的出现日期。RRULE 必须限定窗口（防无限展开）。"""
     if not event.recur_rrule:
         return [event.date] if start <= event.date <= end else []
-    anchor = datetime.combine(event.date, dtime(0, 0))
     try:
-        rule = rrulestr(event.recur_rrule, dtstart=anchor)
+        return occurrence_dates(event.date, event.recur_rrule, start, end)
     except ValueError:
         return [event.date] if start <= event.date <= end else []
-    # inc=True 保留恰好落在窗口起点的出现（RRULE 事件自身的锚点日）；再按日期收口窗口
-    return [dt.date() for dt in rule.between(
-        datetime.combine(start, dtime(0, 0)),
-        datetime.combine(end, dtime(0, 0)) + timedelta(days=1), inc=True)
-        if start <= dt.date() <= end]
 
 
 def expand_events_between(db: Session, start: date, end: date) -> list[dict]:
     out: list[dict] = []
-    for event in db.scalars(select(Event)):
+    # 只展开窗口内的独立日程和可能跨入这个窗口的重复系列。
+    query = select(Event).where(Event.date <= end, (Event.date >= start) | Event.recur_rrule.is_not(None))
+    for event in db.scalars(query):
         for d in _expand_one(event, start, end):
             out.append({"event_id": event.id, "title": event.title, "date": d.isoformat(),
                         "start_time": event.start_time, "end_time": event.end_time,
@@ -269,7 +312,7 @@ def unified_range(db: Session, start: date, end: date) -> list[dict]:
         due = task.due_date.date() if task.due_date else None
         if due and start <= due <= end:
             items.append({**details[task.id], "kind": "task_due", "date": due.isoformat(),
-                          "start_time": task.due_time, "end_time": None, "category": "task"})
+                          "start_time": deadline_time(task), "end_time": None, "category": "task"})
         begins = task.start_date.date() if task.start_date else None
         if (begins and start <= begins <= end and begins != due
                 and (task.id, begins) not in scheduled_days):

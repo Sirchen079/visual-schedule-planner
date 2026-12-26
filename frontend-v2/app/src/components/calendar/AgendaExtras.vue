@@ -35,7 +35,8 @@ summary::-webkit-details-marker { display:none; }
 .extras-toggle { margin-left:auto; color:var(--extra-muted); }
 .extras-toggle::after { content:'展开 ＋'; }
 [open] .extras-toggle::after { content:'收起 −'; }
-.extras-list { max-height:240px; overflow:auto; padding:0 2px 12px; }
+.extras-list { max-height:min(240px,26dvh); overflow:auto; padding:0 2px 12px; }
+.agenda-extras[data-paper='false'] .extras-list { max-height:clamp(84px,21dvh,240px); }
 .extras-group + .extras-group { margin-top:12px; }
 h3 { margin:0; padding:6px 8px; color:var(--extra-muted); font-family:var(--mono); font-size:11px; font-weight:400; }
 button { display:flex; align-items:baseline; gap:12px; width:100%; text-align:left; padding:10px 8px; border-radius:7px; }

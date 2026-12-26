@@ -11,11 +11,11 @@ import AppIcon from '../components/AppIcon.vue'
 import DomainState from '../components/domain/DomainState.vue'
 import { recentDays, useHabitsStore } from '../stores/habits'
 import type { HabitPeriod } from '../api/habits'
-import { toIsoDate } from '../utils/date'
+import { useLocalClock } from '../stores/clock'
 
 const habits = useHabitsStore()
-const todayIso = toIsoDate(new Date())
-const stripDays = computed(() => recentDays(todayIso, 14))
+const clock = useLocalClock()
+const stripDays = computed(() => recentDays(clock.today, 14))
 
 const PERIOD_LABEL: Record<HabitPeriod, string> = { daily: '每日', weekly: '每周' }
 
@@ -25,7 +25,7 @@ function dotClass(habitId: number, date: string): string {
   const count = habits.logsByHabit[habitId]?.[date] ?? 0
   if (count <= 0) return 'none'
   const target = habit?.target_count ?? 1
-  if (date === todayIso && habit?.status.done_today) return 'full'
+  if (date === clock.today && habit?.status.done_today) return 'full'
   return count >= target ? 'full' : 'part'
 }
 
@@ -76,7 +76,7 @@ onMounted(() => {
 
     <header class="hv-head">
       <span class="hv-caption">今日打卡</span>
-      <span class="hv-date">{{ todayIso }}</span>
+      <span class="hv-date">{{ clock.today }}</span>
       <span v-if="habits.items && habits.items.length > 0" class="hv-note">
         {{ habits.items.filter((h) => h.status.done_today).length }}/{{ habits.items.length }} 已完成
         <template v-if="habits.lastRefreshedAt"> · AI 写操作后自动刷新</template>

@@ -4,20 +4,19 @@ import { occurrenceKey, occurrenceTitle } from '../../utils/eventPlacement'
  * 月日历：展示每日事件摘要，支持选择日期和打开事件详情。
  */
 import type { EventOccurrence } from '../../api/schedule'
-import { computed, ref } from 'vue'
-import { useIntervalFn } from '@vueuse/core'
+import { computed } from 'vue'
+import { useLocalClock } from '../../stores/clock'
 import { useRunStore } from '../../stores/run'
 import { projectGhosts, useScheduleStore } from '../../stores/schedule'
-import { cnNumber, monthGrid, parseIsoDate, toIsoDate } from '../../utils/date'
+import { cnNumber, monthGrid, parseIsoDate } from '../../utils/date'
 
 const emit = defineEmits<{ (e: 'pick', date: string): void; (e: 'open', occurrence: EventOccurrence): void }>()
 
 const schedule = useScheduleStore()
 const run = useRunStore()
 
-const now = ref(new Date())
-useIntervalFn(() => (now.value = new Date()), 60_000)
-const todayIso = computed(() => toIsoDate(now.value))
+const clock = useLocalClock()
+const todayIso = computed(() => clock.today)
 
 const anchor = computed(() => schedule.monthAnchor)
 

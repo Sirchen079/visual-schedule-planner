@@ -59,3 +59,15 @@ def next_rrule_occurrence(rrule_text: str, after: datetime) -> datetime | None:
         rule = rrulestr(rrule_text, dtstart=anchor)
     nxt = rule.after(after, inc=False)
     return nxt.replace(tzinfo=None) if nxt is not None else None
+
+
+def remaining_rule(rule: str) -> str | None:
+    """完成当前一期后扣减总次数。最后一期无需再携带重复规则。"""
+    parts = rule.split(";")
+    for index, part in enumerate(parts):
+        key, _, count = part.partition("=")
+        if key.upper() == "COUNT":
+            if int(count) <= 2:
+                return None
+            parts[index] = f"COUNT={int(count) - 1}"
+    return ";".join(parts)

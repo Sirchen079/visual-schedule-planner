@@ -90,6 +90,7 @@ class Task(Base):
     recur_rule: Mapped[str] = mapped_column(String(20), default="none")  # none/daily/weekdays/weekly/monthly
     recur_interval: Mapped[int] = mapped_column(Integer, default=1)
     recur_rrule: Mapped[str | None] = mapped_column(Text)            # RFC5545，优先生效
+    next_task_id: Mapped[int | None] = mapped_column(ForeignKey("tasks.id", ondelete="SET NULL"))
     estimated_minutes: Mapped[int | None] = mapped_column(Integer)
     sort_order: Mapped[float] = mapped_column(Float, default=0.0)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)

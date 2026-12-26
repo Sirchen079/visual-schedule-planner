@@ -23,6 +23,22 @@ export function getTaskEntries(taskId: number): Promise<ScheduleEntry[]> {
   return http.get<ScheduleEntry[]>(`/api/schedule/tasks/${taskId}/entries`)
 }
 
+export function createTaskEntry(input: ScheduleEntryCreate): Promise<ScheduleEntry> {
+  return http.post('/api/schedule/entries?create_only=true', input)
+}
+
+export function createScheduledTask(input: schemas['ScheduledTaskCreate']): Promise<ScheduleEntry> {
+  return http.post('/api/schedule/tasks', input)
+}
+
+export function updateTaskEntry(id: number, patch: ScheduleEntryUpdate): Promise<ScheduleEntry> {
+  return http.patch(`/api/schedule/entries/${id}`, patch)
+}
+
+export function deleteTaskEntry(id: number): Promise<void> {
+  return http.del(`/api/schedule/entries/${id}`)
+}
+
 /** 展开日程保留真实的可空时间；全天与时间未定事项不能伪造为课程时段。
  * 地点、类别由领域服务始终返回字符串，空值用空字符串表达。 */
 export interface EventOccurrence extends Omit<schemas['ExpandedEventOut'], 'event_id' | 'start_time' | 'end_time' | 'location' | 'category'> {
@@ -88,6 +104,14 @@ export function deleteEvent(eventId: number): Promise<void> {
 export type ConflictDay = schemas['ConflictOut']
 export type ConflictItem = schemas['ConflictItemOut']
 export type FreeSlot = schemas['FreeSlotOut']
+export type SeriesPreview = schemas['SeriesPreviewOut']
+
+/** 预览重复日程及已有占用。起止时刻的调整无需重复请求。 */
+export function previewSeries(anchor: string, rule: string, start: string, eventId?: number) {
+  return http.get<SeriesPreview>('/api/schedule/series-preview', {
+    anchor, rule, start, exclude_event_id: eventId,
+  })
+}
 
 /** 冲突检测：[start, end] 闭区间逐日聚合（含无冲突日）。 */
 export function getConflicts(start: string, end: string): Promise<ConflictDay[]> {
@@ -95,6 +119,8 @@ export function getConflicts(start: string, end: string): Promise<ConflictDay[]>
 }
 
 /** 空闲时段：某日工作时段内 ≥minMinutes 的整段空档（缺省 30 分钟）。 */
-export function getFreeSlots(date: string, minMinutes = 30): Promise<FreeSlot[]> {
-  return http.get<FreeSlot[]>('/api/schedule/free-slots', { date, min_minutes: minMinutes })
+export function getFreeSlots(date: string, minMinutes = 30, excludeEntryId?: number): Promise<FreeSlot[]> {
+  return http.get<FreeSlot[]>('/api/schedule/free-slots', {
+    date, min_minutes: minMinutes, exclude_entry_id: excludeEntryId,
+  })
 }

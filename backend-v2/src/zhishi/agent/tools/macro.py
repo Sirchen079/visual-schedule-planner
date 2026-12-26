@@ -207,20 +207,17 @@ class StaleDayPlan(ValueError):
 
 def reschedule_overdue(db: Session, horizon_days: Annotated[int, Field(ge=1, le=31)] = 7,
                        request_key: RequestKey | None = None, ctx=None) -> str:
-    """把逾期未完成任务重排进未来空闲日（确定性算法：逾期天数大的优先，
-    按 plan_day 同款容量约束分配到 horizon_days 内）。立即写入（source=ai），返回移动报告。"""
+    """把未安排的逾期待办和进行中任务排进未来空档。按 plan_day 的优先级、
+    截止时间和容量约束分配到 horizon_days 内。立即写入（source=ai），返回排期报告。"""
     import datetime as _dt
-    from sqlalchemy import select
-    from zhishi.domain.models import TaskScheduleEntry
     from zhishi.domain.schedule import planner, service as ss
-    from zhishi.domain.tasks import service as ts
+    from zhishi.domain.tasks.deadlines import deadline_minute
     if type(horizon_days) is not int or not 1 <= horizon_days <= 31:
         raise ValueError('horizon_days 必须为1至31')
     def action():
-        now = _dt.datetime.now()
-        booked = set(db.scalars(select(TaskScheduleEntry.task_id).where(TaskScheduleEntry.date >= now.date())))
-        overdue = {t.id:t for t in ts.list_tasks(db, status='todo')
-                   if t.due_date and t.due_date < now and t.id not in booked}
+        now = _dt.datetime.now().replace(second=0, microsecond=0)
+        overdue = {t.id:t for t in planner.unscheduled(db, now.date())
+                   if t.due_date and deadline_minute(t) < now}
         pending, moved = set(overdue), []
         for offset in range(horizon_days):
             day = now.date() + _dt.timedelta(days=offset)

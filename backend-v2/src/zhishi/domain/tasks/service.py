@@ -3,8 +3,9 @@ import json
 from datetime import datetime
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
-from zhishi.domain.models import Tag, Task
-from zhishi.domain.tasks.recurrence import advance_occurrence, next_rrule_occurrence
+from zhishi.domain.models import Subtask, Tag, Task
+from zhishi.domain.tasks.recurrence import advance_occurrence, next_rrule_occurrence, remaining_rule
+from zhishi.domain.tasks.deadlines import deadline_time
 from zhishi.domain.tasks.schemas import SubtaskRead, TaskCreate, TaskRead, TaskUpdate
 
 TAG_COLORS = ["#ef4444", "#f97316", "#eab308", "#22c55e", "#06b6d4", "#6366f1", "#a855f7"]
@@ -80,6 +81,9 @@ def update_task(db: Session, task_id: int, **fields) -> Task:
     fields = TaskUpdate(**fields).model_dump(exclude_unset=True)
     task = _load(db, task_id)
     was_done = task.status == "done"
+    # 显式清空时间时，同时去掉旧版日期内的时刻，避免下次读取又将它当作截止时间。
+    if "due_time" in fields and fields["due_time"] is None and task.due_date and "due_date" not in fields:
+        task.due_date = task.due_date.replace(hour=0, minute=0, second=0, microsecond=0)
     for key, value in fields.items():
         if value is None and key not in ("due_date", "due_time", "start_date", "recur_rrule",
                                           "estimated_minutes"):
@@ -91,16 +95,19 @@ def update_task(db: Session, task_id: int, **fields) -> Task:
         else:
             setattr(task, key, value)
     if fields.get("status") == "done" and not was_done:
-        task.completed_at = datetime.now()
-        _spawn_next_occurrence(db, task)
+        complete_task(db, task)
+    elif was_done and task.status != "done":
+        task.completed_at = None
     db.commit()
     db.refresh(task)
     return task
 
 
-def _spawn_next_occurrence(db: Session, task: Task) -> None:
-    """为已完成重复任务生成下一实例：复制内容、重置状态、日期按规则偏移。"""
-    if task.due_date is None:
+def complete_task(db: Session, task: Task) -> None:
+    """直接完成和完成最后一个步骤走相同的事务。每一期只推进一次。"""
+    task.status = "done"
+    task.completed_at = datetime.now()
+    if task.due_date is None or task.next_task_id is not None:
         return
     if task.recur_rrule:
         nxt = next_rrule_occurrence(task.recur_rrule, task.due_date)
@@ -108,15 +115,23 @@ def _spawn_next_occurrence(db: Session, task: Task) -> None:
         nxt = advance_occurrence(task.due_date, task.recur_rule, task.recur_interval)
     if nxt is None:
         return
+    # 将本次完成写入后读取已保存的关联，避免旧界面重复提交同一期。
+    db.flush()
+    db.refresh(task, ["next_task_id", "subtasks"])
+    if task.next_task_id is not None:
+        return
     clone = Task(
         title=task.title, notes=task.notes, due_date=nxt, due_time=task.due_time,
         remind_offsets=task.remind_offsets, priority=task.priority, status="todo",
-        start_date=None, recur_rule=task.recur_rule, recur_interval=task.recur_interval,
-        recur_rrule=task.recur_rrule, estimated_minutes=task.estimated_minutes,
+        start_date=None, recur_rule="none" if task.recur_rrule else task.recur_rule, recur_interval=task.recur_interval,
+        recur_rrule=remaining_rule(task.recur_rrule) if task.recur_rrule else None, estimated_minutes=task.estimated_minutes,
+        tags=list(task.tags),
+        subtasks=[Subtask(title=step.title, estimated_minutes=step.estimated_minutes)
+                  for step in sorted(task.subtasks, key=lambda s: s.id)],
     )
     db.add(clone)
     db.flush()
-    _sync_tags(db, clone, [t.name for t in task.tags])
+    task.next_task_id = clone.id
 
 
 def soft_delete_task(db: Session, task_id: int, *, commit: bool = True) -> None:
@@ -168,7 +183,7 @@ def to_read(task: Task) -> TaskRead:
     # 显式构造：ORM 的 remind_offsets 是 JSON 字符串、tags 是 ORM 对象，属性校验取原值必失败
     return TaskRead(
         id=task.id, title=task.title, notes=task.notes,
-        due_date=task.due_date, due_time=task.due_time,
+        due_date=task.due_date, due_time=deadline_time(task),
         remind_offsets=task.remind_offset_list,
         priority=task.priority, status=task.status, progress=task.progress,
         start_date=task.start_date, recur_rule=task.recur_rule,
@@ -176,7 +191,7 @@ def to_read(task: Task) -> TaskRead:
         estimated_minutes=task.estimated_minutes,
         tags=[t.name for t in task.tags],
         created_at=task.created_at, updated_at=task.updated_at,
-        completed_at=task.completed_at,
+        completed_at=task.completed_at, next_task_id=task.next_task_id,
         subtasks=[SubtaskRead(id=s.id, title=s.title, done=s.done,
                               estimated_minutes=s.estimated_minutes,
                               completed_at=s.completed_at)

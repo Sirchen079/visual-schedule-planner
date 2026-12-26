@@ -98,11 +98,13 @@ export function minutesToHm(min: number): string {
   return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`
 }
 
-/** 小时刻线（含 08:00 与 21:00）在轴上的百分比位置。 */
-export function hourLines(): Array<{ hm: string; pct: number }> {
+/** 小时刻线。当前时间标签占用的 16px 内不再叠放整点文字。 */
+export function hourLines(nowPct: number | null = null, height = 0): Array<{ hm: string; pct: number }> {
   const lines: Array<{ hm: string; pct: number }> = []
   for (let min = AXIS_START_MIN; min <= AXIS_END_MIN; min += 60) {
-    lines.push({ hm: minutesToHm(min), pct: ((min - AXIS_START_MIN) / AXIS_MINUTES) * 100 })
+    const pct = ((min - AXIS_START_MIN) / AXIS_MINUTES) * 100
+    if (nowPct !== null && height && Math.abs(nowPct - pct) * height / 100 < 16) continue
+    lines.push({ hm: minutesToHm(min), pct })
   }
   return lines
 }

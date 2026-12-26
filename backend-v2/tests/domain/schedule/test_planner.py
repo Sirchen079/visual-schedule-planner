@@ -1,3 +1,4 @@
+import json
 from datetime import date, datetime
 from freezegun import freeze_time
 from zhishi.domain.schedule import planner
@@ -45,6 +46,61 @@ def test_reschedule_overdue(db):
     assert any(i["task_id"] == t.id for i in day["tasks"])
 
 
+@freeze_time("2026-12-27 14:12:34")
+def test_today_uses_the_remaining_workday_and_respects_task_dates(db):
+    from zhishi.domain.schedule import service as ss
+    day = date(2026, 12, 27)
+    for title, clock in [("已过期", "14:00"), ("还有时间", "17:00"), ("只定日期", None)]:
+        ts.create_task(db, TaskCreate(title=title, due_date=datetime(2026, 12, 27),
+                                     due_time=clock, estimated_minutes=30))
+    ts.create_task(db, TaskCreate(title="明天才开始", start_date=datetime(2026, 12, 28)))
+    ss.create_event(db, title="周会", date=day, start_time="15:00", end_time="16:00")
+    plan = planner.plan_day(db, day)
+    assert [(a["title"], a["start"]) for a in plan["assignments"]] == [
+        ("已过期", "14:12"), ("还有时间", "16:00"), ("只定日期", "16:30"),
+    ]
+    from zhishi.agent.tools import macro
+    moved = json.loads(macro.reschedule_overdue(db))["moved"]
+    assert [item["title"] for item in moved] == ["已过期"]
+    assert moved[0]["start"] == "14:12"
+
+
+@freeze_time("2026-12-27 19:00")
+def test_after_hours_overdue_moves_to_the_next_available_workday(db):
+    from zhishi.agent.tools import macro
+    _mk(db, "过期任务", due=datetime(2026, 12, 26))
+    assert planner.plan_day(db, date(2026, 12, 27))["assignments"] == []
+    moved = json.loads(macro.reschedule_overdue(db, horizon_days=2))["moved"]
+    assert [(item["to"], item["start"]) for item in moved] == [("2026-12-28", "09:00")]
+
+
+@freeze_time("2026-12-27 09:00")
+def test_workload_counts_planned_duration_then_estimate(db):
+    from zhishi.domain.schedule import service as ss
+    day = date(2026, 12, 27)
+    short = _mk(db, "拆分首段", est=450)
+    undated = _mk(db, "待定时间", est=45)
+    _mk(db, "新任务", est=60)
+    ss.assign_task_to_day(db, short.id, day, start_time="09:00", end_time="09:30")
+    ss.assign_task_to_day(db, undated.id, day)
+    assert ss.range_load(db, day, 1)[day.isoformat()]["estimated_minutes"] == 75
+    assert ss.day_schedule(db, day)["total_estimated_minutes"] == 75
+    assert [row["title"] for row in planner.plan_day(db, day)["assignments"]] == ["新任务"]
+
+
+@freeze_time("2026-12-27 09:00")
+def test_evening_deadline_cannot_be_placed_after_its_due_time(db):
+    from zhishi.domain.schedule import service as ss
+    day = date(2026, 12, 27)
+    ss.create_event(db, title="全天讨论", date=day, start_time="09:00", end_time="16:30")
+    ts.create_task(db, TaskCreate(title="提交", due_date=datetime(2026, 12, 27),
+                                 due_time="17:00", estimated_minutes=60))
+    _mk(db, "整理", est=30)
+    plan = planner.plan_day(db, day)
+    assert [row["title"] for row in plan["assignments"]] == ["整理"]
+    assert plan["unassigned"][0]["reason"] == "截止前无连续空闲时段"
+
+
 @freeze_time('2026-09-08 09:00')
 def test_booked_work_uses_capacity_and_is_not_reassigned(db):
     from zhishi.domain.schedule import service as ss
@@ -70,3 +126,41 @@ def test_small_task_can_use_earlier_gap_and_nothing_escapes_working_hours(db):
     plan = planner.plan_day(db,day)
     assert next(a for a in plan['assignments'] if a['task_id'] == short.id)['start'] == '09:00'
     assert all('09:00' <= a['start'] < a['end'] <= '18:00' for a in plan['assignments'])
+
+
+@freeze_time("2026-12-27 09:00")
+def test_plan_includes_in_progress_but_not_finished_or_already_booked_work(db):
+    from zhishi.domain.schedule import service
+    from zhishi.domain.subtasks import create_subtask
+
+    working = _mk(db, "整理数据")
+    create_subtask(db, working.id, title="分组")
+    done = _mk(db, "已提交")
+    ts.update_task(db, done.id, status="done")
+    future = _mk(db, "已排到明天")
+    service.assign_task_to_day(db, future.id, date(2026, 12, 28))
+    plan = planner.plan_day(db, date(2026, 12, 27))
+    assert [item["title"] for item in plan["assignments"]] == ["整理数据"]
+
+
+@freeze_time("2026-12-27 11:30")
+def test_reschedule_picks_up_overdue_in_progress_without_moving_future_entries(db):
+    from zhishi.agent.tools import macro
+    from zhishi.domain.subtasks import create_subtask
+    from zhishi.domain.schedule import service
+
+    for title, due in [("应重排", "11:29"), ("已安排", "10:30"), ("尚未过期", "11:30")]:
+        task = ts.create_task(db, TaskCreate(title=title, due_date=datetime(2026, 12, 27), due_time=due))
+        create_subtask(db, task.id, title="核对")
+        if title == "已安排":
+            service.assign_task_to_day(db, task.id, date(2026, 12, 28))
+    moved = json.loads(macro.reschedule_overdue(db))["moved"]
+    assert [item["title"] for item in moved] == ["应重排"]
+
+
+@freeze_time("2026-12-27 09:00")
+def test_unexpired_tasks_are_not_suggested_for_dates_after_the_deadline(db):
+    _mk(db, "明早到期", due=datetime(2026, 12, 28, 9))
+    plan = planner.plan_day(db, date(2026, 12, 29))
+    assert plan["assignments"] == []
+    assert plan["unassigned"][0]["reason"] == "所选日期晚于截止日期"

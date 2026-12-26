@@ -1,18 +1,20 @@
 <script setup lang="ts">
 import AgendaExtras from './AgendaExtras.vue'
+import SlotTarget from './SlotTarget.vue'
 import { occurrenceKey, occurrenceLanes, occurrenceRange, occurrenceTitle } from '../../utils/eventPlacement'
 /**
  * 单日日历：按时间轴展示日程，全天和时间未定事项单独排列。
  */
 import { fitsCalendarAxis } from '../../utils/eventPlacement'
 import { computed, ref } from 'vue'
-import { useElementSize, useIntervalFn } from '@vueuse/core'
+import { useElementSize } from '@vueuse/core'
+import { useLocalClock } from '../../stores/clock'
 import { useRunStore } from '../../stores/run'
 import { groupOccurrencesByDate, projectGhosts, useScheduleStore } from '../../stores/schedule'
-import type { EventOccurrence } from '../../api/schedule'
-import { blockPercent, cnNumber, hourLines, nowPercent, parseIsoDate, toIsoDate } from '../../utils/date'
+import type { EventOccurrence, EventSlot } from '../../api/schedule'
+import { blockPercent, cnNumber, hourLines, nowPercent, parseIsoDate } from '../../utils/date'
 
-const emit = defineEmits<{ (e: 'open', occ: EventOccurrence): void }>()
+const emit = defineEmits<{ open: [occ: EventOccurrence]; create: [slot: EventSlot] }>()
 
 const schedule = useScheduleStore()
 const axis = ref<HTMLElement | null>(null)
@@ -20,10 +22,9 @@ const { height: axisHeight } = useElementSize(axis)
 const lanes = computed(() => occurrenceLanes(schedule.dayItems, axisHeight.value))
 const run = useRunStore()
 
-/** 本地时钟（「现在」指示线 30s 粒度） */
-const now = ref(new Date())
-useIntervalFn(() => (now.value = new Date()), 30_000)
-const todayIso = computed(() => toIsoDate(now.value))
+const clock = useLocalClock()
+const now = computed(() => clock.now)
+const todayIso = computed(() => clock.today)
 
 const date = computed(() => schedule.dayDate)
 const items = computed(() => schedule.dayItems)
@@ -45,8 +46,9 @@ const headTitle = computed(() => {
 const span = computed(() => {
   if (!timedItems.value.length) return ''
   const first = timedItems.value[0]
-  const last = timedItems.value[timedItems.value.length - 1]
-  return `${first.start_time}–${last.end_time ?? last.start_time}`
+  const ends = timedItems.value.map(item => item.end_time || item.start_time)
+  const latest = ends.reduce((a, b) => a > b ? a : b)
+  return first.start_time === latest ? latest : `${first.start_time}–${latest}`
 })
 
 /** 审批幽灵块（当日；多个并存，拒绝即消失、批准后转实体块隐去） */
@@ -55,22 +57,14 @@ const ghosts = computed(() =>
 )
 const pendingCount = computed(() => ghosts.value.filter((g) => g.outcome === null).length)
 
-const nowPctRaw = computed(() => (date.value === todayIso.value ? nowPercent(now.value) : null))
-/** 轴外（凌晨/深夜）钳制到轴端显示，保证「现在」指示永不消失 */
-const nowPct = computed(() =>
-  nowPctRaw.value === null ? (date.value === todayIso.value && now.value.getHours() < 8 ? 0 : 100) : nowPctRaw.value,
-)
-const clockText = computed(() => {
-  const d = now.value
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
-})
+const nowPct = computed(() => date.value === todayIso.value ? nowPercent(now.value) : null)
 
 function ghostStyle(start: string, end: string | null): Record<string, string> | null {
   const bp = blockPercent(start, end)
   return bp ? { top: `${bp.top}%`, height: `${bp.height}%` } : null
 }
 
-const hourTicks = hourLines()
+const hourTicks = computed(() => hourLines(nowPct.value, axisHeight.value))
 
 </script>
 
@@ -109,7 +103,8 @@ const hourTicks = hourLines()
       <div class="gutter">
         <span v-for="t in hourTicks" :key="t.hm" :style="{ top: `${t.pct}%` }">{{ t.hm }}</span>
       </div>
-      <div ref="axis" class="col" :data-today="date === todayIso ? '' : null">
+      <div ref="axis" class="col" :data-today="date === todayIso ? '' : null" :data-day="date">
+        <SlotTarget v-if="date" :key="date" :date="date" @create="emit('create', $event)" />
         <!-- 课程块 -->
         <div
           v-for="o in timedItems"
@@ -140,20 +135,19 @@ const hourTicks = hourLines()
           <span class="stamp" :data-state="g.outcome === 'approved' ? 'approved' : 'pending'">{{ g.stamp }}</span>
         </div>
 
-        <!-- 现在指示线（仅查看今天；轴外钳制到轴端，深宵不消失） -->
+        <!-- 当前时刻在可见范围内才画线 -->
         <div
-          v-if="date === todayIso"
+          v-if="nowPct !== null"
           class="nowline"
           :style="{ top: `${nowPct}%` }"
-          :data-clamped="nowPctRaw === null ? '' : null"
         >
           <span class="nl-dot" />
-          <span class="nl-label">{{ clockText }}</span>
+          <span class="nl-label">{{ clock.time }}</span>
         </div>
 
         <!-- 空态 -->
         <div v-if="!items.length && !ghosts.length" class="empty-note" style="top: 36%">
-          本日无课<small>REST</small>
+          暂无安排<small>单击新建日程，拖动选择时段</small>
         </div>
       </div>
     </div>
@@ -445,12 +439,8 @@ const hourTicks = hourLines()
   padding: 1px 6px;
   line-height: 1.4;
 }
-.nowline[data-clamped] {
-  border-top-style: dashed;
-  opacity: 0.75;
-}
-
 .empty-note {
+  pointer-events:none;
   position: absolute;
   left: 0;
   right: 0;
@@ -460,6 +450,7 @@ const hourTicks = hourLines()
   font-size: 12.5px;
   color: var(--paper-ink-3);
 }
+.col:has(.slot-marker) .empty-note { visibility:hidden; }
 .empty-note small {
   display: block;
   font-style: normal;

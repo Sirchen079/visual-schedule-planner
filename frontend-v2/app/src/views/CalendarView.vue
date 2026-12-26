@@ -17,14 +17,17 @@ import AppIcon from '../components/AppIcon.vue'
 import PaperCalendar from '../components/calendar/PaperCalendar.vue'
 import PaperDayView from '../components/calendar/PaperDayView.vue'
 import PaperMonthView from '../components/calendar/PaperMonthView.vue'
-import EventCreatedNotice from '../components/calendar/EventCreatedNotice.vue'
+import ScheduleNotice from '../components/calendar/ScheduleNotice.vue'
 import EventDetailCard from '../components/calendar/EventDetailCard.vue'
 import TaskDetailCard from '../components/calendar/TaskDetailCard.vue'
+import TaskPlanner from '../components/calendar/TaskPlanner.vue'
+import CalendarExport from '../components/calendar/CalendarExport.vue'
+import { useLocalClock } from '../stores/clock'
 import { SHORTCUTS } from '../keymap'
 import { useViewHotkeys } from '../composables/useHotkeys'
 import { useScheduleStore, type CalendarMode as CalMode } from '../stores/schedule'
 import type { EventOccurrence, EventDetail, EventSlot } from '../api/schedule'
-import { firstOfMonth, mondayOf, toIsoDate } from '../utils/date'
+import { firstOfMonth, mondayOf } from '../utils/date'
 
 
 const MODES: Array<{ key: CalMode; label: string }> = [
@@ -36,27 +39,12 @@ const MODES: Array<{ key: CalMode; label: string }> = [
 const schedule = useScheduleStore()
 
 const mode = ref<CalMode>('week')
-const exporting = ref(false), exportError = ref(''), exportNotice = ref('')
-async function exportCalendar(): Promise<void> {
-  if (exporting.value) return
-  exporting.value = true; exportError.value = ''; exportNotice.value = ''
-  try {
-    const response = await fetch('/api/ical/export', { cache: 'no-store' })
-    if (!response.ok) throw new Error(`导出失败（HTTP ${response.status}），请重试。`)
-    const content = await response.text()
-    if (!content.startsWith('BEGIN:VCALENDAR')) throw new Error('导出内容异常，请重试。')
-    const url = URL.createObjectURL(new Blob([content], { type: 'text/calendar;charset=utf-8' }))
-    const link = document.createElement('a')
-    link.href = url; link.download = `知时日程-${toIsoDate(new Date())}.ics`
-    document.body.appendChild(link); link.click(); link.remove()
-    window.setTimeout(() => URL.revokeObjectURL(url), 60000)
-    exportNotice.value = '已发起下载。将 .ics 文件传到手机后，在支持导入的日历应用中打开；后续修改需重新导出。'
-  } catch (e) {
-    exportError.value = e instanceof TypeError ? '无法连接本地服务，请检查知时是否正常运行后重试。' : e instanceof Error ? e.message : '导出失败，请重试。'
-  } finally { exporting.value = false }
-}
+const exportOpen = ref(false)
+const exported = ref(0)
 
-const todayIso = computed(() => schedule.todayDate || toIsoDate(new Date()))
+const clock = useLocalClock()
+const planner = ref<InstanceType<typeof TaskPlanner>>()
+const todayIso = computed(() => clock.today)
 const newSlot = ref<EventSlot | null>(null)
 const createdEvent = ref<EventDetail | null>(null)
 const selectedDate = ref('')
@@ -73,15 +61,28 @@ const focusDate = computed(() => {
   if (contains(todayIso.value)) return todayIso.value
   return view.value.anchor || todayIso.value
 })
-function addEvent() {
+function addEvent(slot?: EventSlot) {
   createdEvent.value = null
-  newSlot.value = { date: focusDate.value }
+  newSlot.value = slot ?? { date: focusDate.value }
 }
 function eventCreated(event: EventDetail) {
   newSlot.value = null
+  planner.value?.dismiss()
   if (!contains(event.date)) pickDay(event.date)
   selectedDate.value = event.date
   createdEvent.value = event
+}
+
+function viewCreated() {
+  const event = createdEvent.value
+  if (!event) return
+  openDetail({ ...event, event_id: event.id })
+}
+
+function scheduled({ date }: { date: string }) {
+  createdEvent.value = null
+  if (!contains(date)) pickDay(date)
+  selectedDate.value = date
 }
 
 const centerLabel = computed(() => (mode.value === 'day' ? '今天' : mode.value === 'month' ? '本月' : '本周'))
@@ -142,11 +143,9 @@ function openDetail(occ: EventOccurrence): void {
   detailRepeatNote.value = occ.repeat_note ?? null
 }
 
-function eventSaved(event: EventDetail): void {
-  if (!event.recur_rrule) {
-    detailOccurrenceDate.value = selectedDate.value = event.date
-    if (!contains(event.date)) pickDay(event.date)
-  }
+function eventSaved(_event: EventDetail, date: string): void {
+  detailOccurrenceDate.value = selectedDate.value = date
+  if (!contains(date)) pickDay(date)
 }
 
 function closeDetail(): void {
@@ -203,8 +202,9 @@ useViewHotkeys(
       <button class="nav-arrow" :title="mode === 'month' ? '下一月' : mode === 'day' ? '后一天' : '下一周'" :aria-label="mode === 'month' ? '下一月' : mode === 'day' ? '后一天' : '下一周'" @click="shift(1)">
         <AppIcon name="chevron-down" :size="13" />
       </button>
-      <button id="calendar-export" class="nav-today" :disabled="exporting" title="导出全部已保存日程为 .ics 文件，可导入手机日历" @click="exportCalendar">{{ exporting ? '导出中…' : '导出日历' }}</button>
-      <button class="new-event-btn" @click="addEvent"><AppIcon name="plus" :size="14" />新建日程</button>
+      <button id="calendar-export" class="nav-today" title="选择日程、任务排期或截止时间，导出 .ics 文件" @click="exported = 0; exportOpen = true">导出日历</button>
+      <button class="nav-today" @click="planner?.open(focusDate)">安排任务</button>
+      <button class="new-event-btn" title="也可在日历空白处单击或拖选时段" @click="addEvent()"><AppIcon name="plus" :size="14" />新建日程</button>
     </Teleport>
 
     <div v-if="view.error" class="cal-error" role="alert">
@@ -212,19 +212,20 @@ useViewHotkeys(
       <button class="retry" @click="retry">重试</button>
     </div>
 
-    <div v-if="exportError || exportNotice" class="export-status" :role="exportError ? 'alert' : 'status'">
-      <span>{{ exportError || exportNotice }}</span>
-      <button v-if="exportError" class="retry" :disabled="exporting" @click="exportCalendar">重试</button>
-      <button class="retry" aria-label="关闭提示" @click="exportError = ''; exportNotice = ''">关闭</button>
+    <CalendarExport v-if="exportOpen" @exported="count => exported = count" @close="exportOpen = false" />
+    <div v-if="exported" class="export-status" role="status">
+      <span>已发起下载，共 {{ exported }} 条日历记录。可将 .ics 文件导入手机日历，修改后需重新导出。</span>
+      <button class="retry" aria-label="关闭提示" @click="exported = 0">关闭</button>
     </div>
-    <EventCreatedNotice v-if="createdEvent" :event="createdEvent" @close="createdEvent = null" />
+    <ScheduleNotice v-if="createdEvent" :item="createdEvent" @open="viewCreated" @close="createdEvent = null" />
+    <TaskPlanner ref="planner" @scheduled="scheduled" @view="entry => { taskDetailId = entry.task_id; detailOccurrenceDate = entry.date }" />
     <div class="desk" :aria-busy="view.loading" :data-loading="view.loading">
-      <PaperCalendar v-if="mode === 'week'" @pick="pickDay" @open="openDetail" />
-      <PaperDayView v-else-if="mode === 'day'" @open="openDetail" />
+      <PaperCalendar v-if="mode === 'week'" @pick="pickDay" @open="openDetail" @create="addEvent" />
+      <PaperDayView v-else-if="mode === 'day'" @open="openDetail" @create="addEvent" />
       <PaperMonthView v-else @pick="pickDay" @open="openDetail" />
     </div>
 
-    <TaskDetailCard :task-id="taskDetailId" :occurrence-date="detailOccurrenceDate" @close="taskDetailId = null" />
+    <TaskDetailCard :task-id="taskDetailId" :occurrence-date="detailOccurrenceDate" @close="taskDetailId = null" @scheduled="scheduled" />
     <!-- 事件详情便签卡（重复规则优用 expand 透出的 repeat_note，回退 RRULE 解读） -->
     <EventDetailCard
       :new-slot="newSlot" @created="eventCreated"
@@ -242,7 +243,7 @@ useViewHotkeys(
   border-radius: var(--radius-pill); padding: 6px 11px;
 }
 .new-event-btn:hover { background: var(--btn-new-bg-hover); }
-.created { margin: 8px 16px 0; }
+.created, .calendar-view :deep(.plan-notice) { margin: 8px 16px 0; }
 .export-status { overflow-wrap: anywhere; }
 .export-status { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:10px 16px 0; padding:10px 12px; border:1px solid var(--line-2); border-radius:7px; color:var(--ink-2); font-size:12px; line-height:1.6; }
 .export-status span { flex:1; min-width:180px; }
@@ -360,5 +361,8 @@ useViewHotkeys(
 }
 .desk[data-loading='true'] :deep(.paper) {
   opacity: 0.75;
+}
+@media (max-height: 620px) {
+  .desk { padding-block:8px; }
 }
 </style>

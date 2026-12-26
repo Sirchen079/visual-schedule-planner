@@ -57,6 +57,7 @@ class TaskRead(BaseModel):
     created_at: datetime
     updated_at: datetime
     completed_at: datetime | None
+    next_task_id: int | None = None
     subtasks: list[SubtaskRead] = []
 
     model_config = {"from_attributes": True}

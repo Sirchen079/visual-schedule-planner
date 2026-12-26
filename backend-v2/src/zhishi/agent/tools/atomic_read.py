@@ -7,6 +7,7 @@ import json
 from datetime import date
 from sqlalchemy.orm import Session
 from zhishi.agent.tools.registry import ToolSpec, register
+from zhishi.domain.tasks.deadlines import deadline_time
 
 
 def _json(obj) -> str:
@@ -43,6 +44,7 @@ def list_tasks(db: Session, query: str | None = None, status: str | None = None,
     tasks.sort(key=lambda task:task.id)
     items = [{"id": t.id, "task_id":t.id, "title": t.title, "status": t.status, "priority": t.priority,
                    "due_date": t.due_date.isoformat() if t.due_date else None,
+                   "due_time": deadline_time(t),
                    "tags": [x.name for x in t.tags]} for t in tasks[offset:offset+limit]]
     return _json({'items':items, 'total':len(tasks), 'limit':limit, 'offset':offset,
                   'next_call':{'tool':'list_tasks', 'args':{'query':query,'status':status,'priority':priority,
@@ -55,7 +57,7 @@ def get_task(db: Session, task_id: int) -> str:
     t = ts.get_task(db, task_id)
     return _json({"id": t.id, "title": t.title, "notes": t.notes, "status": t.status,
                   "due_date": t.due_date.isoformat() if t.due_date else None,
-                  "due_time": t.due_time, "priority": t.priority,
+                  "due_time": deadline_time(t), "priority": t.priority,
                   "remind_offsets": json.loads(t.remind_offsets or '[]'),
                   "recur_rule": t.recur_rule, "recur_interval": t.recur_interval,
                   "recur_rrule": t.recur_rrule, "estimated_minutes": t.estimated_minutes,
@@ -79,7 +81,7 @@ def list_month_schedule(db: Session, year: int, month: int) -> str:
 
 
 def get_range_load(db: Session, start: str, days: int) -> str:
-    """查看自 start 起 days 天的排程负载：每日任务明细与预估总分钟数。做排程建议前使用。"""
+    """查看自 start 起 days 天的任务排期。每日总分钟数优先使用排定时长，起止时间不完整时用预估。"""
     from zhishi.domain.schedule import service as ss
     return _json(ss.range_load(db, date.fromisoformat(start), days))
 

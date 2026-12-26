@@ -3,10 +3,10 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import DomainState from '../components/domain/DomainState.vue'
 import type { JournalDraft, JournalEntry } from '../api/journal'
 import { MOOD_PRESETS, moodLabel, useJournalStore } from '../stores/journal'
-import { toIsoDate } from '../utils/date'
+import { useLocalClock } from '../stores/clock'
 
 const journal = useJournalStore()
-const todayIso = ref(toIsoDate(new Date()))
+const clock = useLocalClock()
 const query = ref('')
 const historyOpen = ref(false)
 const confirm = ref<'discard' | 'delete' | 'replace' | null>(null)
@@ -34,12 +34,11 @@ const saveStatus = computed(() => {
   if (journal.activeEntry) return '已保存 · ' + journal.activeEntry.updated_at.slice(11, 16)
   return ''
 })
-function refreshToday() { todayIso.value = toIsoDate(new Date()) }
 function flush() { void journal.flushDraft() }
 function openDay(day: string) {
   historyOpen.value = false
   confirm.value = null
-  void journal.openDay(day || todayIso.value)
+  void journal.openDay(day || clock.today)
 }
 function save() {
   if (journal.saving || !journal.draft || journal.readError || journal.loadingDay) return
@@ -68,13 +67,11 @@ void journal.openDay()
 onMounted(() => {
   window.addEventListener('blur', flush)
   window.addEventListener('pagehide', flush)
-  window.addEventListener('focus', refreshToday)
 })
 onBeforeUnmount(() => {
   flush()
   window.removeEventListener('blur', flush)
   window.removeEventListener('pagehide', flush)
-  window.removeEventListener('focus', refreshToday)
 })
 </script>
 
@@ -82,10 +79,10 @@ onBeforeUnmount(() => {
   <section class="journal-view" @keydown="shortcut" @keydown.esc="confirm = null; historyOpen = false">
     <Teleport defer to="#head-actions">
       <div class="pick">
-        <button v-if="journal.activeDay !== todayIso" class="to-today" @click="openDay(todayIso)">回到今天</button>
+        <button v-if="journal.activeDay !== clock.today" class="to-today" @click="openDay(clock.today)">回到今天</button>
         <input
-          class="pick-in" type="date" :value="journal.activeDay" :max="todayIso" aria-label="选择日记日期"
-          @focus="refreshToday" @change="openDay(($event.target as HTMLInputElement).value)"
+          class="pick-in" type="date" :value="journal.activeDay" :max="clock.today" aria-label="选择日记日期"
+          @focus="clock.sync()" @change="openDay(($event.target as HTMLInputElement).value)"
         />
       </div>
     </Teleport>
@@ -123,7 +120,7 @@ onBeforeUnmount(() => {
       <template v-if="!journal.loadingDay && !journal.readError && journal.activeDay">
         <header class="ed-head">
           <h2 class="ed-date">{{ journal.activeDay }}</h2>
-          <span v-if="journal.activeDay === todayIso" class="ed-today">今天</span>
+          <span v-if="journal.activeDay === clock.today" class="ed-today">今天</span>
           <span class="ed-status" role="status" :class="{ failed: status === 'failed' }">{{ saveStatus }}</span>
           <button v-if="status === 'failed'" class="retry" @click="journal.flushDraft(journal.activeDay)">重试</button>
         </header>

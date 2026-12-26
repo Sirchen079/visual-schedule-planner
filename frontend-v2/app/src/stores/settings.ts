@@ -125,6 +125,7 @@ export const useSettingsStore = defineStore('settings', {
     async reconcileTheme(): Promise<void> {
       try {
         const prefs = await getSettings()
+        this.settings ??= prefs
         const remote = prefs['ui.theme']
         if (!this.chatPreferenceSet) this.chatCollapsed = prefs['ui.chat_collapsed'] === 'true'
         const local = currentTheme()

@@ -153,7 +153,10 @@ export interface paths {
          */
         get: operations["list_entries_api_schedule_entries_get"];
         put?: never;
-        /** Create Entry */
+        /**
+         * Create Entry
+         * @description create_only 用于手动新增。默认保留按任务和日期补充排期的行为。
+         */
         post: operations["create_entry_api_schedule_entries_post"];
         delete?: never;
         options?: never;
@@ -172,6 +175,26 @@ export interface paths {
         get: operations["task_entries_api_schedule_tasks__task_id__entries_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/schedule/tasks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Scheduled Task
+         * @description 新建待办并返回首次排期。日期仅指计划执行日，备注仅属于本次排期。
+         */
+        post: operations["create_scheduled_task_api_schedule_tasks_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -326,6 +349,26 @@ export interface paths {
         };
         /** Find Conflicts */
         get: operations["find_conflicts_api_schedule_conflicts_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/schedule/series-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Preview Series
+         * @description 按系列原始起点展开，从查看日期起 13 周内逐次返回已占用时段。
+         */
+        get: operations["preview_series_api_schedule_series_preview_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -3308,6 +3351,20 @@ export interface components {
             /** File */
             file: string;
         };
+        /** BusySlotOut */
+        BusySlotOut: {
+            /**
+             * Date
+             * Format: date
+             */
+            date: string;
+            /** Title */
+            title: string;
+            /** Start Time */
+            start_time: string;
+            /** End Time */
+            end_time: string;
+        };
         /** ByDayItem */
         ByDayItem: {
             /** Date */
@@ -5783,7 +5840,7 @@ export interface components {
         };
         /**
          * RangeDayLoad
-         * @description range 是任务负载视图（不含独立日程）：日期键 → 当日排期明细与预估总时长。
+         * @description 当日排期明细与任务总分钟数。优先使用排定时长，起止时间不完整时用预估。
          */
         RangeDayLoad: {
             /** Items */
@@ -6019,6 +6076,28 @@ export interface components {
             /** Done */
             done: boolean;
         };
+        /**
+         * ScheduledTaskCreate
+         * @description 在选定日期同时新建任务和首次排期，不设截止日。
+         */
+        ScheduledTaskCreate: {
+            /** Title */
+            title: string;
+            /**
+             * Date
+             * Format: date
+             */
+            date: string;
+            /** Start Time */
+            start_time?: string | null;
+            /** End Time */
+            end_time?: string | null;
+            /**
+             * Note
+             * @default
+             */
+            note?: string;
+        };
         /** SearchBody */
         SearchBody: {
             /** Query */
@@ -6044,6 +6123,13 @@ export interface components {
             url: string;
             /** Description */
             description: string;
+        };
+        /** SeriesPreviewOut */
+        SeriesPreviewOut: {
+            /** Dates */
+            dates: string[];
+            /** Busy */
+            busy: components["schemas"]["BusySlotOut"][];
         };
         /** SkillBody */
         SkillBody: {
@@ -6565,6 +6651,8 @@ export interface components {
             updated_at: string;
             /** Completed At */
             completed_at: string | null;
+            /** Next Task Id */
+            next_task_id?: number | null;
             /**
              * Subtasks
              * @default []
@@ -7422,7 +7510,9 @@ export interface operations {
     };
     create_entry_api_schedule_entries_post: {
         parameters: {
-            query?: never;
+            query?: {
+                create_only?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -7471,6 +7561,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ScheduleEntryOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_scheduled_task_api_schedule_tasks_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ScheduledTaskCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScheduleEntryOut"];
                 };
             };
             /** @description Validation Error */
@@ -7870,11 +7993,46 @@ export interface operations {
             };
         };
     };
+    preview_series_api_schedule_series_preview_get: {
+        parameters: {
+            query: {
+                anchor: string;
+                rule: string;
+                start: string;
+                exclude_event_id?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SeriesPreviewOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     free_slots_api_schedule_free_slots_get: {
         parameters: {
             query: {
                 date: string;
                 min_minutes?: number;
+                exclude_entry_id?: number | null;
             };
             header?: never;
             path?: never;
@@ -9669,7 +9827,11 @@ export interface operations {
     };
     export_api_ical_export_get: {
         parameters: {
-            query?: never;
+            query?: {
+                events?: boolean;
+                schedules?: boolean;
+                deadlines?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -9683,6 +9845,15 @@ export interface operations {
                 };
                 content: {
                     "text/calendar": string;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

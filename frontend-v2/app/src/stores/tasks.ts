@@ -14,7 +14,9 @@ import type { Task, TaskStatus } from '../api/tasks'
 import { createTask, deleteTask, getTask, listTasks, restoreTask, updateSubtask, updateTask } from '../api/tasks'
 import type { RangeDayLoad } from '../api/schedule'
 import { getRangeView } from '../api/schedule'
-import { addDays, parseIsoDate, toIsoDate } from '../utils/date'
+import { addDays, parseIsoDate } from '../utils/date'
+import { planDuration } from '../utils/taskSchedule'
+import { useLocalClock } from './clock'
 
 /** 状态列（看板「按状态」模式）。 */
 export const STATUS_COLUMNS: Array<{ key: TaskStatus; label: string }> = [
@@ -24,7 +26,7 @@ export const STATUS_COLUMNS: Array<{ key: TaskStatus; label: string }> = [
 ]
 
 /** 截止日期归桶（看板「按日期」模式；今天由调用方传入保证纯函数确定性）。 */
-export type DateBucket = 'overdue' | 'today' | 'tomorrow' | 'thisweek' | 'later' | 'nodate'
+export type DateBucket = 'overdue' | 'today' | 'tomorrow' | 'thisweek' | 'later' | 'nodate' | 'done'
 
 export const DATE_BUCKETS: Array<{ key: DateBucket; label: string }> = [
   { key: 'overdue', label: '已逾期' },
@@ -32,7 +34,8 @@ export const DATE_BUCKETS: Array<{ key: DateBucket; label: string }> = [
   { key: 'tomorrow', label: '明天' },
   { key: 'thisweek', label: '七天内' },
   { key: 'later', label: '以后' },
-  { key: 'nodate', label: '无日期' },
+  { key: 'nodate', label: '无截止日期' },
+  { key: 'done', label: '已完成' },
 ]
 
 /** '2026-09-07T00:00:00' → '2026-09-07'；null/非法原样返回 null。 */
@@ -42,11 +45,12 @@ export function datePart(iso: string | null): string | null {
   return m ? m[1] : null
 }
 
-/** 任务截止日相对 today 的归桶（无截止 → nodate；done 也参与归桶，由视图决定是否强调）。 */
-export function bucketOf(task: Task, todayIso: string): DateBucket {
+/** 日期分组、逾期标记和统计采用同一截止分钟。没有具体时间的任务到次日才逾期。 */
+export function bucketOf(task: Task, todayIso: string, time = '00:00'): DateBucket {
+  if (task.status === 'done') return 'done'
   const due = datePart(task.due_date)
   if (!due) return 'nodate'
-  if (due < todayIso) return 'overdue'
+  if (due < todayIso || (due === todayIso && task.due_time && task.due_time < time)) return 'overdue'
   if (due === todayIso) return 'today'
   const d = parseIsoDate(due)
   const t = parseIsoDate(todayIso)
@@ -56,38 +60,35 @@ export function bucketOf(task: Task, todayIso: string): DateBucket {
   return 'later'
 }
 
+export function compareDeadlines(a: Task, b: Task) {
+  const dayA = datePart(a.due_date) ?? '9999'
+  const dayB = datePart(b.due_date) ?? '9999'
+  if (dayA !== dayB) return dayA < dayB ? -1 : 1
+  return (a.due_time ?? '99:99').localeCompare(b.due_time ?? '99:99')
+}
+
 export function groupByStatus(items: Task[]): Record<TaskStatus, Task[]> {
   const by: Record<TaskStatus, Task[]> = { todo: [], doing: [], done: [] }
   for (const t of items) by[t.status]?.push(t)
   // 组内排序：截止升序（无日期垫底），再按优先级降序
   const prio: Record<string, number> = { high: 0, medium: 1, low: 2 }
   for (const k of Object.keys(by) as TaskStatus[]) {
-    by[k].sort((a, b) => {
-      const da = datePart(a.due_date)
-      const db = datePart(b.due_date)
-      if (da !== db) return (da ?? '9999') < (db ?? '9999') ? -1 : 1
-      return (prio[a.priority] ?? 3) - (prio[b.priority] ?? 3)
-    })
+    by[k].sort((a, b) => compareDeadlines(a, b) || (prio[a.priority] ?? 3) - (prio[b.priority] ?? 3))
   }
   return by
 }
 
-export function groupByDate(items: Task[], todayIso: string): Record<DateBucket, Task[]> {
-  const by: Record<DateBucket, Task[]> = { overdue: [], today: [], tomorrow: [], thisweek: [], later: [], nodate: [] }
-  for (const t of items) by[bucketOf(t, todayIso)].push(t)
+export function groupByDate(items: Task[], todayIso: string, time = '00:00'): Record<DateBucket, Task[]> {
+  const by: Record<DateBucket, Task[]> = { overdue: [], today: [], tomorrow: [], thisweek: [], later: [], nodate: [], done: [] }
+  for (const t of items) by[bucketOf(t, todayIso, time)].push(t)
   for (const k of Object.keys(by) as DateBucket[]) {
-    by[k].sort((a, b) => {
-      const da = datePart(a.due_date) ?? '9999'
-      const db = datePart(b.due_date) ?? '9999'
-      if (da !== db) return da < db ? -1 : 1
-      return (a.due_time ?? '99:99') < (b.due_time ?? '99:99') ? -1 : 1
-    })
+    by[k].sort(compareDeadlines)
   }
   return by
 }
 
 /** 看板顶部统计（stats/summary 语义一致，但由列表本地推导，免额外请求）。 */
-export function taskStats(items: Task[], todayIso: string): {
+export function taskStats(items: Task[], todayIso: string, time = '00:00'): {
   total: number
   todo: number
   doing: number
@@ -99,7 +100,7 @@ export function taskStats(items: Task[], todayIso: string): {
   let dueToday = 0
   for (const t of items) {
     if (t.status !== 'done') {
-      const b = bucketOf(t, todayIso)
+      const b = bucketOf(t, todayIso, time)
       if (b === 'overdue') overdue += 1
       if (b === 'today') dueToday += 1
     }
@@ -120,8 +121,8 @@ export interface TimelineDay {
   /** 该日截止的任务 */
   dueTasks: Task[]
   /** 该日排程的任务负载（/api/schedule/range items） */
-  scheduled: Array<{ task_id: number | null; title: string; start_time: string | null; end_time: string | null; estimated_minutes: number | null }>
-  /** 该日排程预估总分钟 */
+  scheduled: Array<{ task_id: number; title: string; start_time: string | null; end_time: string | null; minutes: number | null; estimated: boolean; done: boolean }>
+  /** 各任务分别计入工作量，起止时间不完整时使用预估。 */
   estimatedMinutes: number
 }
 
@@ -132,6 +133,7 @@ export interface TimelineDay {
  */
 export function buildTaskTimeline(dates: string[], tasks: Task[], rangeView: Record<string, RangeDayLoad> | null): TimelineDay[] {
   const taskByDate = new Map<string, Task[]>()
+  const done = new Set(tasks.filter(t => t.status === 'done').map(t => t.id))
   for (const t of tasks) {
     const due = datePart(t.due_date)
     if (!due) continue
@@ -143,20 +145,22 @@ export function buildTaskTimeline(dates: string[], tasks: Task[], rangeView: Rec
     const cell = rangeView?.[date]
     const scheduled = (cell?.items ?? [])
       .filter((i) => (i.title ?? '').trim().length > 0)
-      .map((i) => ({
-        task_id: i.task_id ?? null,
-        title: i.title ?? '',
-        start_time: i.start_time ?? null,
-        end_time: i.end_time ?? null,
-        estimated_minutes: i.estimated_minutes ?? null,
-      }))      .sort((a, b) => (a.start_time ?? '99:99').localeCompare(b.start_time ?? '99:99'))
+      .map(i => {
+        const duration = planDuration(i.start_time, i.end_time)
+        return {
+          task_id: i.task_id, title: i.title, done: done.has(i.task_id),
+          start_time: i.start_time ?? null, end_time: i.end_time ?? null,
+          minutes: duration ?? i.estimated_minutes ?? null, estimated: duration === null,
+        }
+      })
+      .sort((a, b) => (a.start_time ?? '99:99').localeCompare(b.start_time ?? '99:99'))
     return {
       date,
       dueTasks: [...(taskByDate.get(date) ?? [])].sort(
         (a, b) => (a.due_time ?? '99:99').localeCompare(b.due_time ?? '99:99'),
       ),
       scheduled,
-      estimatedMinutes: cell?.estimated_minutes ?? 0,
+      estimatedMinutes: scheduled.reduce((sum, item) => sum + (item.minutes ?? 0), 0),
     }
   })
 }
@@ -168,6 +172,8 @@ export const useTasksStore = defineStore('tasks', {
     /** 时间轴：任务负载视图（/api/schedule/range，语义见 api/schedule.ts —— 任务负载不是事件） */
     range: null as Record<string, RangeDayLoad> | null,
     rangeDays: 14,
+    rangeRequest: 0,
+    listRequest: 0,
     loadingRange: false,
     rangeError: null as string | null,
     /** 进行中的乐观更新（id → 目标状态），视图据此禁用对应控件 */
@@ -181,14 +187,14 @@ export const useTasksStore = defineStore('tasks', {
   }),
 
   getters: {
-    /** todayIso 注入点（测试可拨时钟；视图用默认值） */
     stats(state): ReturnType<typeof taskStats> | null {
       if (state.items === null) return null
-      return taskStats(state.items, toIsoDate(new Date()))
+      const clock = useLocalClock()
+      return taskStats(state.items, clock.today, clock.time)
     },
     /** 时间轴窗口（今天起 rangeDays 天，升序） */
     timelineDates(state): string[] {
-      const today = toIsoDate(new Date())
+      const today = useLocalClock().today
       return Array.from({ length: state.rangeDays }, (_, i) => addDays(today, i))
     },
     /** 合并后的时间轴行（任务截止 + 排程负载）；两路数据任一未加载则为 null */
@@ -200,40 +206,44 @@ export const useTasksStore = defineStore('tasks', {
 
   actions: {
     async load(): Promise<void> {
+      const request = ++this.listRequest
       this.loading = true
       this.error = null
       try {
-        this.items = await listTasks()
+        const items = await listTasks()
+        if (request !== this.listRequest) return
+        this.items = items
         this.lastRefreshedAt = Date.now()
       } catch (e) {
-        this.error = e instanceof Error ? e.message : '任务列表加载失败'
+        if (request === this.listRequest) this.error = e instanceof Error ? e.message : '任务列表加载失败'
       } finally {
-        this.loading = false
+        if (request === this.listRequest) this.loading = false
       }
     },
 
     /** run done 后由壳层调用：只刷已加载过的数据（不白发请求）。 */
     async refreshAll(): Promise<void> {
       const tasks: Promise<void>[] = []
-      if (this.items !== null) tasks.push(this.load())
-      if (this.range !== null) tasks.push(this.loadRange(this.rangeDays))
+      if (this.items !== null || this.loading) tasks.push(this.load())
+      if (this.range !== null || this.loadingRange) tasks.push(this.loadRange(this.rangeDays))
       await Promise.all(tasks)
     },
 
     /** 拉取时间轴窗口的任务负载视图（今天起 days 天）。 */
     async loadRange(days?: number): Promise<void> {
+      const request = ++this.rangeRequest
       const n = days ?? this.rangeDays
       this.rangeDays = n
       this.loadingRange = true
       this.rangeError = null
       try {
-        const today = toIsoDate(new Date())
-        this.range = await getRangeView(today, addDays(today, n - 1))
+        const today = useLocalClock().today
+        const range = await getRangeView(today, addDays(today, n - 1))
+        if (request === this.rangeRequest) this.range = range
       } catch (e) {
-        // range 是时间轴的负载侧；失败在时间轴行内可见，不影响看板列表
-        this.rangeError = e instanceof Error ? `任务负载加载失败：${e.message}` : '任务负载加载失败'
+        if (request === this.rangeRequest) this.rangeError = e instanceof Error ? `任务负载加载失败：${e.message}` : '任务负载加载失败'
       } finally {
-        this.loadingRange = false
+        if (request === this.rangeRequest) this.loadingRange = false
       }
     },
 
@@ -330,11 +340,12 @@ export const useTasksStore = defineStore('tasks', {
       }
     },
 
-    /** 从回收站恢复（回收站视图调用；恢复后看板列表下次 load 时自然出现）。 */
+    /** 撤销和回收站共用此入口。先用返回记录更新看板，壳层同步排期、时间轴。 */
     async restore(taskId: number): Promise<boolean> {
       this.actionError = null
       try {
-        await restoreTask(taskId)
+        const task = await restoreTask(taskId)
+        if (this.items !== null && !this.items.some(t => t.id === task.id)) this.items.unshift(task)
         return true
       } catch (e) {
         this.actionError = e instanceof Error ? e.message : '恢复失败'
