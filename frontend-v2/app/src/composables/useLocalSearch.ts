@@ -2,9 +2,11 @@ import { computed, onScopeDispose, ref, shallowRef, toValue, watch, type MaybeRe
 import { searchLocal, type SearchGroup, type SearchScope } from '../api/search'
 
 /** 全部来源各取少量预览，单一来源按页展开。输入和切换分类都会取消旧请求。 */
-export function useLocalSearch(input: MaybeRefOrGetter<string>, scope: MaybeRefOrGetter<SearchScope>) {
+export function useLocalSearch(input: MaybeRefOrGetter<string>, scope: MaybeRefOrGetter<SearchScope>,
+                               conversation?: MaybeRefOrGetter<number | undefined>) {
   const term = computed(() => toValue(input).trim())
   const kind = computed(() => toValue(scope))
+  const conversationId = computed(() => toValue(conversation))
   const groups = shallowRef<SearchGroup[]>([])
   const pending = ref(false)
   const failed = ref(false)
@@ -30,12 +32,13 @@ export function useLocalSearch(input: MaybeRefOrGetter<string>, scope: MaybeRefO
     retryOffset = offset
     retryLimit = limit
     try {
-      const result = await searchLocal({ query, scope: kind.value, limit, offset }, signal)
+      const result = await searchLocal({ query, scope: kind.value, limit, offset, conversation_id: conversationId.value }, signal)
       if (signal.aborted) return
       if (offset) {
         const previous = groups.value[0].items
-        const ids = new Set(previous.map(row => row.id))
-        result[0].items = previous.concat(result[0].items.filter(row => !ids.has(row.id)))
+        const key = (hit: SearchGroup['items'][number]) => hit.id + '/' + (hit.message_id ?? '')
+        const ids = new Set(previous.map(key))
+        result[0].items = previous.concat(result[0].items.filter(row => !ids.has(key(row))))
       }
       groups.value = result
     } catch {
@@ -44,7 +47,7 @@ export function useLocalSearch(input: MaybeRefOrGetter<string>, scope: MaybeRefO
       if (!signal.aborted) pending.value = false
     }
   }
-  watch([term, kind], ([query]) => {
+  watch([term, kind, conversationId], ([query]) => {
     cancel()
     groups.value = []
     failed.value = false

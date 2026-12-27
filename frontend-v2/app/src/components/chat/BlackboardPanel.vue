@@ -14,7 +14,7 @@
  *   增长防抖后驱动 iframe 自适应。
  * - 主题同步：应用深浅色切换（documentElement 的 data-theme）即时推送进沙箱文档。
  */
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useConversationStore } from '../../stores/conversation'
 import { useRunStore } from '../../stores/run'
 import {
@@ -28,7 +28,9 @@ const STREAM_INTERVAL_MS = 500
 const run = useRunStore()
 const conv = useConversationStore()
 const collapsed = ref(false)
-/** 手动收起后，同一页内容不再自动弹开；新一轮绘制（内容变化）才重新展开 */
+const panel = ref<HTMLDialogElement>()
+const enlarged = ref(false)
+/** 手动收起后，同一页内容不再自动弹开。新一轮绘制才重新展开。 */
 const dismissedFor = ref('')
 /** 当前页的渲染错误（最新一条）与高度 */
 const lastError = ref<{ kind: 'script' | 'promise'; message: string; detail: string } | null>(null)
@@ -59,8 +61,31 @@ const streamingBoard = computed(() => {
   const partial = extractPartialBoard(call.argsPreview)
   return partial && partial.html.trim() ? partial : null
 })
-const boardTitle = computed(() => streamingBoard.value?.title || run.blackboard?.title || '黑板')
-const show = computed(() => !!run.blackboard || !!streamingCall.value)
+const boardTitle = computed(() => streamingBoard.value?.title || run.blackboard?.title || '示意页')
+const show = computed(() => !!run.blackboard?.html || !!streamingCall.value)
+
+// 同一个 iframe 在行内和模态之间切换。移动节点会让浏览器重载页面，丢失用户的操作。
+function toggleSize() {
+  const el = panel.value
+  if (!el) return
+  if (enlarged.value) {
+    el.close()
+    el.open = true
+    el.querySelector<HTMLButtonElement>('.zoom')?.focus({ preventScroll: true })
+  } else {
+    el.open = false
+    el.showModal()
+  }
+  enlarged.value = !enlarged.value
+}
+onBeforeUnmount(() => { if (enlarged.value) panel.value?.close() })
+watch(show, value => {
+  if (value) return
+  if (enlarged.value) toggleSize()
+  ready.value = false
+  lastFinalized = ''
+  pending = []
+})
 
 function post(msg: BoardGuestMessage) {
   if (!ready.value) { pending.push(msg); return }
@@ -86,7 +111,7 @@ function sendStream(html: string) {
 }
 function finalizeStored() {
   const page = run.blackboard
-  if (!page || page.html === lastFinalized) return
+  if (!page?.html || page.html === lastFinalized) return
   lastFinalized = page.html
   resetMeasurements()
   post({ type: 'blackboard:finalize', html: page.html })
@@ -142,6 +167,8 @@ function onMessage(e: MessageEvent) {
     if (streamingBoard.value) sendStream(streamingBoard.value.html)
     else finalizeStored()
     flushPending()
+  } else if (msg.type === 'blackboard:escape') {
+    if (enlarged.value) toggleSize()
   } else if (msg.type === 'blackboard:error') {
     if (!streamingBoard.value) lastError.value = msg
   } else {
@@ -175,56 +202,90 @@ function askFix() {
 </script>
 
 <template>
-  <section v-if="show" class="blackboard" :data-collapsed="collapsed ? '' : null">
-    <header class="bb-head">
-      <span class="bb-tag">黑板</span>
-      <span class="bb-title" :title="boardTitle">{{ boardTitle }}</span>
-      <span v-if="streamingCall" class="bb-live"><span class="bb-spin" />AI 正在绘制…</span>
-      <span v-else-if="lastError" class="bb-err-chip" title="页面脚本报错，见下方详情">报错</span>
-      <button class="bb-btn" type="button" @click="collapsed ? (collapsed = false) : collapse()">
-        {{ collapsed ? '展开' : '收起' }}
-      </button>
-    </header>
-    <!-- v-show：收起时保持 iframe 存活，展开即见内容，不用重新引导 -->
-    <div v-show="!collapsed" class="bb-body">
-      <div v-if="lastError" class="bb-error">
-        <p class="bb-error-msg">渲染出错：{{ lastError.message }}</p>
-        <p v-if="lastError.detail" class="bb-error-detail">{{ lastError.detail.slice(0, 240) }}</p>
-        <button class="bb-fix" type="button" :disabled="!canAskFix"
-          :title="canAskFix ? '把报错发回会话，让 AI 修复后重新推送' : '等当前回答结束后再发送'"
-          @click="askFix">
-          让 AI 修复
+  <section v-if="show" class="blackboard">
+    <dialog ref="panel" open class="bb-panel" :aria-label="'黑板 · ' + boardTitle"
+      :class="{ enlarged }" @cancel.prevent="enlarged && toggleSize()"
+      @keydown="enlarged && $event.stopPropagation()" @click.self="enlarged && toggleSize()">
+      <header class="bb-head">
+        <span class="bb-tag">黑板</span>
+        <span class="bb-title" :title="boardTitle">{{ boardTitle }}</span>
+        <span v-if="streamingCall" class="bb-live"><span class="bb-spin" />AI 正在绘制…</span>
+        <span v-else-if="lastError" class="bb-err-chip" title="页面脚本报错，见下方详情">报错</span>
+        <button type="button" class="bb-btn zoom" @click="toggleSize">{{ enlarged ? '返回对话' : '放大' }}</button>
+        <button v-if="!enlarged" class="bb-btn toggle" type="button" :aria-expanded="!collapsed"
+          @click="collapsed ? (collapsed = false) : collapse()">
+          {{ collapsed ? '展开' : '收起' }}
         </button>
+      </header>
+      <!-- v-show：收起时保持 iframe 存活，展开即见内容，不用重新引导 -->
+      <div v-show="enlarged || !collapsed" class="bb-body">
+        <div v-if="lastError" class="bb-error">
+          <p class="bb-error-msg">渲染出错：{{ lastError.message }}</p>
+          <p v-if="lastError.detail" class="bb-error-detail">{{ lastError.detail.slice(0, 240) }}</p>
+          <button class="bb-fix" type="button" :disabled="!canAskFix"
+            :title="canAskFix ? '把报错发回会话，让 AI 修复后重新推送' : '等当前回答结束后再发送'"
+            @click="askFix">
+            让 AI 修复
+          </button>
+        </div>
+        <iframe
+          ref="frame"
+          class="bb-frame"
+          sandbox="allow-scripts"
+          :srcdoc="SANDBOX_DOC"
+          :style="{ height: heightPx ? `${heightPx}px` : `min(46vh, ${BOARD_FALLBACK_HEIGHT}px)` }"
+          :title="`AI 黑板 · ${boardTitle}`"
+        />
+        <div v-if="!ready" class="bb-loading">正在渲染…</div>
       </div>
-      <iframe
-        ref="frame"
-        class="bb-frame"
-        sandbox="allow-scripts"
-        :srcdoc="SANDBOX_DOC"
-        :style="{ height: heightPx ? `${heightPx}px` : `min(46vh, ${BOARD_FALLBACK_HEIGHT}px)` }"
-        :title="`AI 黑板 · ${boardTitle}`"
-      />
-      <div v-if="!ready" class="bb-loading">正在渲染…</div>
-    </div>
+    </dialog>
   </section>
 </template>
 
 <style scoped>
 .blackboard {
-  flex: none;
+  display: flex;
+  flex-direction: column;
+  min-height: 44px;
+  max-height: max(44px, 50%);
   margin: 10px 18px 0;
+}
+.bb-panel {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-height: 0;
+  max-width: none;
+  max-height: none;
+  position: static;
+  padding: 0;
+  margin: 0;
+  color: var(--ink);
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--radius-m);
   background: var(--bg-raise);
   overflow: hidden;
 }
+.bb-panel.enlarged {
+  position: fixed;
+  inset: 0;
+  width: min(1200px, 100vw - 24px);
+  height: calc(100dvh - 32px);
+  margin: auto;
+  box-shadow: var(--shadow-panel);
+}
+.bb-panel::backdrop { background: var(--overlay-backdrop); }
+.bb-body { display: flex; flex-direction: column; min-height: 0; }
+.enlarged .bb-body, .enlarged .bb-frame { flex: 1; }
 .bb-head {
   display: flex;
   align-items: center;
+  flex: none;
   gap: 8px;
-  padding: 8px 12px;
+  padding: 4px 8px 4px 12px;
 }
 .bb-tag {
+  flex: none;
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.08em;
@@ -264,23 +325,25 @@ function askFix() {
 .bb-err-chip {
   flex: none;
   font-size: 11px;
-  color: #96422f;
-  border: 1px solid rgba(184, 84, 62, 0.45);
+  color: var(--terra-soft);
+  border: 1px solid var(--line-2);
   border-radius: var(--radius-pill);
   padding: 1px 7px;
 }
+.bb-btn.zoom { margin-left: auto; color: var(--amber-soft); }
 .bb-btn {
-  margin-left: auto;
   flex: none;
-  font-size: 12px;
-  color: var(--ink-3);
-  border-radius: 6px;
-  padding: 3px 9px;
+  min-height: 32px;
+  font-size: 13px;
+  color: var(--ink-2);
+  border-radius: var(--radius-s);
+  padding: 4px 8px;
 }
 .bb-btn:hover { background: var(--ink-wash); color: var(--ink-2); }
 .bb-frame {
   display: block;
   width: 100%;
+  min-height: 0;
   border: 0;
   border-top: 1px solid var(--line);
   background: var(--bg-raise);
@@ -292,6 +355,8 @@ function askFix() {
   border-top: 1px solid var(--line);
 }
 .bb-error {
+  overflow: auto;
+  max-height: 150px;
   border-top: 1px solid var(--line);
   background: rgba(184, 84, 62, 0.07);
   padding: 8px 12px;
@@ -303,7 +368,7 @@ function askFix() {
 .bb-error-msg {
   margin: 0;
   font-size: 12px;
-  color: #96422f;
+  color: var(--terra-soft);
   overflow-wrap: anywhere;
 }
 .bb-error-detail {
@@ -327,4 +392,12 @@ function askFix() {
 }
 .bb-fix:hover:not(:disabled) { background: var(--ink-wash); }
 .bb-fix:disabled { opacity: var(--ctl-disabled-opacity, 0.4); cursor: not-allowed; }
+@container chat (max-width: 420px) {
+  .blackboard { margin: 6px 10px 0; }
+  .bb-head { gap: 4px; padding-inline: 8px; }
+  .bb-tag { display: none; }
+}
+@container history (max-height: 285px) {
+  .bb-panel:not(.enlarged) .bb-body, .toggle { display: none; }
+}
 </style>

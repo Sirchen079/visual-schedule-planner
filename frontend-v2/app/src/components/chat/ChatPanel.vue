@@ -2,7 +2,7 @@
 /**
  * 对话侧栏：组合会话列表、消息时间线、执行状态和输入框。
  */
-import { computed, nextTick, ref, watch, onMounted, onUnmounted } from 'vue'
+import { computed, defineAsyncComponent, nextTick, ref, watch, onMounted, onUnmounted } from 'vue'
 import { useResizeObserver } from '@vueuse/core'
 import { useRoute, useRouter } from 'vue-router'
 import { useConversationStore } from '../../stores/conversation'
@@ -12,12 +12,30 @@ import AppIcon from '../AppIcon.vue'
 import BlackboardPanel from './BlackboardPanel.vue'
 import ChatInput from './ChatInput.vue'
 import ChatThread from './ChatThread.vue'
-import ConversationList from './ConversationList.vue'
 import QueueBar from './QueueBar.vue'
 import RunStatusBar from './RunStatusBar.vue'
 import WorkPlanSummary from './WorkPlanSummary.vue'
 
 const props = withDefaults(defineProps<{ visible?: boolean }>(), { visible: true })
+const ConversationList = defineAsyncComponent(() => import('./ConversationList.vue'))
+const listOpen = ref(false)
+const currentOnly = ref(false)
+const composer = ref<InstanceType<typeof ChatInput>>()
+function openList(current = false) {
+  currentOnly.value = current
+  listOpen.value = true
+}
+async function resume(id: number | null) {
+  if (id !== conv.activeId) {
+    if (id === null) conv.startNew()
+    else await conv.select(id)
+  }
+  if (conv.activeId !== id) return
+  listOpen.value = false
+  await nextTick()
+  latest()
+  composer.value?.focusTa()
+}
 const emit = defineEmits<{ close: [] }>()
 const run = useRunStore()
 const conv = useConversationStore()
@@ -42,7 +60,7 @@ const routedConversation = computed(() => {
 })
 watch([routedConversation, () => conv.initialized], ([id, ready]) => {
   if (id === null || !ready) return
-  if (id !== conv.activeId) void conv.select(id)
+  void resume(id)
   void router.replace({ path: route.path, query: {} })
 }, { immediate: true })
 
@@ -65,7 +83,6 @@ onUnmounted(() => {
   void conv.flushWorkspace()
 })
 
-const listOpen = ref(false)
 const scroller = ref<HTMLElement | null>(null)
 
 // 在内容更新前判断用户是否在底部，避免长回复或审批卡刚插入就把视口留在上方。
@@ -87,6 +104,18 @@ function latest() {
   if (el) el.scrollTop = destination(el)
   readingEarlier.value = false
 }
+async function earlier() {
+  const el = scroller.value
+  const anchor = el?.querySelector<HTMLElement>('[data-message]')
+  if (!anchor || !el) return
+  readingEarlier.value = true
+  if (!await conv.earlier()) return
+  await nextTick()
+  if (anchor.isConnected) {
+    const top = anchor.getBoundingClientRect().top - el.getBoundingClientRect().top
+    el.scrollTop += top - el.clientHeight + Math.min(112, anchor.clientHeight)
+  }
+}
 // 快捷键只操作当前能看到的按钮。滚到历史消息、打开会话列表或其他浮层时不响应。
 function approvalVisible() {
   if (!props.visible || !firstPending.value || listOpen.value) return false
@@ -95,10 +124,10 @@ function approvalVisible() {
   const rect = button.getBoundingClientRect()
   return button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2))
 }
-defineExpose({ approvalVisible })
+defineExpose({ approvalVisible, listOpen })
 // 首次载入公式、长消息或附件会在渲染后再次改变高度。
 const threadItems = ref<HTMLElement | null>(null)
-useResizeObserver(threadItems, () => {
+useResizeObserver([scroller, threadItems], () => {
   if (props.visible && !readingEarlier.value) latest()
 })
 watch(() => conv.activeId, () => {
@@ -131,30 +160,23 @@ const headStatus = computed<'' | 'running' | 'approval' | 'input'>(() =>
   !ownsRun.value ? '' : run.phase === 'streaming' ? 'running' : run.phase === 'awaiting_approval' ? 'approval' : run.phase === 'awaiting_input' ? 'input' : '',
 )
 
-// run 收敛后刷新会话列表：新会话的标题在首条消息落库后才存在
-watch(
-  () => run.phase,
-  (p, prev) => {
-    if (prev && (p === 'completed' || p === 'error' || p === 'cancelled')) void conv.refresh()
-  },
-)
 </script>
 
 <template>
   <aside v-show="visible" class="chat" aria-label="知时对话">
     <header class="chat-head">
       <div class="head-text">
-        <div class="t">{{ conv.activeTitle }}</div>
+        <div class="t" :title="conv.activeTitle">{{ conv.activeTitle }}</div>
         <div class="sub">你的私人秘书</div>
       </div>
       <div class="right">
         <span v-if="headStatus" class="chip-ghost">
           <span class="dot" />{{ headStatus === 'running' ? '运行中' : headStatus === 'input' ? '等待回答' : '等待审批' }}
         </span>
-        <button class="ibtn" title="会话列表" @click="listOpen = !listOpen">
+        <button class="ibtn" title="会话列表" aria-haspopup="dialog" :disabled="conv.initializing" @click="openList()">
           <AppIcon name="list" :size="16" />
         </button>
-        <button class="ibtn" title="新建会话" :disabled="run.hasLiveStream() || conv.sending || conv.initializing" @click="conv.startNew()">
+        <button class="ibtn" title="新建会话" :disabled="run.hasLiveStream() || conv.sending || conv.initializing" @click="resume(null)">
           <AppIcon name="plus" :size="16" />
         </button>
         <button v-if="conv.surface === 'main'" class="ibtn" title="收起对话" aria-label="收起对话" @click="emit('close')">
@@ -163,32 +185,39 @@ watch(
       </div>
     </header>
 
-    <details v-if="conv.sessionState" class="context-state">
-      <summary>会话记录 · {{ conv.sessionState.message_count }} 条消息<span v-if="conv.sessionState.archive_count"> · 已压缩 {{ conv.sessionState.archive_count }} 次</span></summary>
-      <p>当前工作上下文 {{ conv.sessionState.working_rounds }} 轮；压缩前记录保留在本机。</p>
-      <p v-if="conv.sessionState.model">当前模型：{{ conv.sessionState.model }}<span v-if="conv.sessionState.context_window"> · 容量 {{ conv.sessionState.context_window.toLocaleString() }} token</span></p>
-      <pre v-if="conv.sessionState.summary">{{ conv.sessionState.summary }}</pre>
-      <p v-else>尚未生成会话摘要。</p>
-    </details>
+    <div v-if="conv.sessionState" class="context-bar">
+      <details class="context-state">
+        <summary>会话记录 · {{ conv.sessionState.message_count }} 条消息<span v-if="conv.sessionState.archive_count"> · 已压缩 {{ conv.sessionState.archive_count }} 次</span></summary>
+        <p>当前工作上下文 {{ conv.sessionState.working_rounds }} 轮，压缩前记录保留在本机。</p>
+        <p v-if="conv.sessionState.model">当前模型 {{ conv.sessionState.model }}<span v-if="conv.sessionState.context_window"> · 容量 {{ conv.sessionState.context_window.toLocaleString() }} token</span></p>
+        <pre v-if="conv.sessionState.summary">{{ conv.sessionState.summary }}</pre>
+        <p v-else>尚未生成会话摘要。</p>
+      </details>
+      <button class="find" title="搜索当前会话" @click="openList(true)"><AppIcon name="search" :size="14" />查找</button>
+    </div>
     <p v-if="conv.loading || conv.initializing" class="context-state">正在加载会话…</p>
-    <div class="thread" ref="scroller" @scroll.passive="trackScroll">
-      <div ref="threadItems">
-        <ChatThread :needs-model="needsModel" @configure="modelSettings" />
-        <WorkPlanSummary v-if="ownsRun" :steps="run.workPlanSteps" />
+    <div class="reading">
+      <div class="thread" ref="scroller" @scroll.passive="trackScroll">
+        <div ref="threadItems">
+          <button v-if="conv.hasEarlier" class="earlier" :disabled="conv.loadingEarlier" @click="earlier">
+            {{ conv.loadingEarlier ? '正在加载…' : '查看更早的消息' }}
+          </button>
+          <ChatThread :needs-model="needsModel" @configure="modelSettings" />
+          <WorkPlanSummary v-if="ownsRun" :steps="run.workPlanSteps" />
+        </div>
       </div>
+      <div v-if="readingEarlier" class="jump">
+        <button @click="latest">
+          <AppIcon name="chevron-down" :size="14" />{{ headStatus === 'approval' ? '查看待审批操作' : headStatus === 'input' ? '查看待回答问题' : '回到最新' }}
+        </button>
+      </div>
+      <BlackboardPanel v-if="ownsRun" :key="conv.activeId ?? 'new'" />
     </div>
-    <div v-if="readingEarlier" class="jump">
-      <button @click="latest">
-        <AppIcon name="chevron-down" :size="14" />{{ headStatus === 'approval' ? '查看待审批操作' : headStatus === 'input' ? '查看待回答问题' : '回到最新' }}
-      </button>
-    </div>
-
-    <BlackboardPanel v-if="ownsRun" />
     <RunStatusBar v-if="ownsRun" />
     <QueueBar />
-    <ChatInput :model-name="activeModel?.model" :needs-model="needsModel" @configure="modelSettings" />
+    <ChatInput ref="composer" :model-name="activeModel?.model" :needs-model="needsModel" @configure="modelSettings" />
 
-    <ConversationList v-if="listOpen" @close="listOpen = false" />
+    <ConversationList v-if="listOpen" :current-only="currentOnly" @close="listOpen = false" @resume="resume" />
   </aside>
 </template>
 
@@ -197,6 +226,15 @@ watch(
 .context-state summary { cursor:pointer; }
 .context-state p { margin:6px 0; }
 .context-state pre { white-space:pre-wrap; overflow-wrap:anywhere; font-family:var(--sans); color:var(--ink-2); }
+.context-bar { display:flex; align-items:start; border-bottom:1px solid var(--line); padding-right:12px; }
+.context-bar details { flex:1; min-width:0; border-bottom:none; padding-right:4px; }
+.find, .earlier {
+  display:flex; align-items:center; gap:6px; flex:none; font-size:12px; color:var(--amber-soft);
+  border-radius:var(--radius-s); padding:6px 8px; min-height:30px;
+}
+.find { margin-block:2px; }
+.earlier { margin:0 auto 12px; border:1px solid var(--line-2); padding-inline:16px; }
+.find:hover, .earlier:hover { background:var(--nav-hover-bg); }
 .chat {
   width: var(--chat-w);
   height: 100%;
@@ -300,6 +338,7 @@ watch(
   opacity: var(--ctl-disabled-opacity, 0.4);
   cursor: not-allowed;
 }
+.reading { display:flex; flex:1; flex-direction:column; min-height:0; container:history / size; }
 .thread {
   flex: 1;
   min-height: 0;

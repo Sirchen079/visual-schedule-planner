@@ -16,6 +16,7 @@ import UserQuestionCard from './UserQuestionCard.vue'
 import PlanCardView from './PlanCardView.vue'
 import ToolCard from './ToolCard.vue'
 import { buildTimeline, type ThreadItem } from './timeline'
+import MessageCopy from './MessageCopy.vue'
 import MarkdownContent from '../LazyMarkdown'
 
 defineProps<{ needsModel?: boolean }>()
@@ -60,15 +61,16 @@ function savedStatus(status?: string): string {
     failed:'生成失败 · 已保存本轮记录', budget_exceeded:'达到执行预算 · 已保存本轮记录', awaiting_approval:'等待审批', awaiting_input:'等待你的回答' } as Record<string,string>)[status ?? ''] ?? ''
 }
 
-function timeLabel(iso: string): string {
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return ''
-  return `${d.getMonth() + 1}月${d.getDate()}日 ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
-}
-
-const historyLabel = computed(() => {
-  const first = conv.messages[0]
-  return first ? timeLabel(first.created_at) : ''
+const dayBreaks = computed(() => {
+  const days = new Map<number, string>()
+  let last = ''
+  for (const row of items.value) {
+    if (!('at' in row)) continue
+    const day = row.at.slice(0, 10)
+    if (day !== last) days.set(row.id, day)
+    last = day
+  }
+  return days
 })
 
 function itemKey(item: ThreadItem, idx: number): string {
@@ -95,16 +97,22 @@ function itemKey(item: ThreadItem, idx: number): string {
       </template>
     </div>
 
-    <!-- 历史消息统一挂在一条日期分隔线之下 -->
-    <div v-if="conv.messages.length" class="divider">{{ historyLabel }}</div>
-
     <template v-for="(item, idx) in items" :key="itemKey(item, idx)">
-      <div v-if="item.kind === 'history-user'" class="msg-user">
+      <div v-if="'id' in item && dayBreaks.has(item.id)" class="divider">{{ dayBreaks.get(item.id) }}</div>
+      <div v-if="item.kind === 'history-user'" class="msg-user" :data-message="item.id">
         <span v-for="a in item.attachments" :key="a.id" class="att">{{ a.name }}</span>
         <MarkdownContent class="body" :content="item.text" />
+        <div class="stamp">
+          <time :datetime="item.at">{{ item.at.slice(11, 16) }}</time>
+          <MessageCopy :text="item.text" />
+        </div>
       </div>
-      <div v-else-if="item.kind === 'history-assistant'" class="msg-ai">
-        <span class="who">知时 · 助手</span>
+      <div v-else-if="item.kind === 'history-assistant'" class="msg-ai" :data-message="item.id">
+        <div class="stamp">
+          <span>知时</span>
+          <time :datetime="item.at">{{ item.at.slice(11, 16) }}</time>
+          <MessageCopy :text="item.text" />
+        </div>
         <MarkdownContent class="body" :content="item.text" />
         <UserQuestionCard v-for="question in (item.display.questions ?? []).filter(q => !showLive || !run.questionRequests.some(current => current.id === q.id))" :key="question.id" :request="question" readonly />
         <p v-if="savedStatus(item.display.status)" class="saved-status">{{ savedStatus(item.display.status) }}</p>
@@ -118,7 +126,7 @@ function itemKey(item: ThreadItem, idx: number): string {
       </div>
       <div v-else-if="item.kind === 'text'" class="msg-ai">
         <span class="who">知时 · 助手</span>
-        <div class="body"><MarkdownContent :content="item.content" /><span v-if="showCaret && idx === items.length - 1" class="caret" /></div>
+        <div class="body"><MarkdownContent class="body" :content="item.content" /><span v-if="showCaret && idx === items.length - 1" class="caret" /></div>
       </div>
       <details v-else-if="item.kind === 'reasoning'" class="think">
         <summary>
@@ -216,6 +224,14 @@ function itemKey(item: ThreadItem, idx: number): string {
   padding: 0 2px;
   min-width: 0;
 }
+.stamp {
+  display:flex; align-items:center; gap:8px; color:var(--ink-3);
+  font:12px/1.4 var(--mono); white-space:normal;
+}
+.msg-user .stamp { align-self:flex-end; margin:-4px -6px -6px 0; }
+.msg-ai .stamp { margin:-2px 0 2px; }
+.stamp span { font:600 13px/1.4 var(--sans); color:var(--ink-2); }
+.stamp .message-copy { margin-left:auto; }
 .msg-ai .who {
   display: block;
   font-family: var(--mono);
@@ -223,83 +239,6 @@ function itemKey(item: ThreadItem, idx: number): string {
   letter-spacing: 0.16em;
   color: var(--ink-3);
   margin-bottom: 5px;
-}
-.body {
-  min-width: 0;
-  max-width: 100%;
-  white-space: normal;
-  font-size: 14.5px;
-  line-height: 1.72;
-  color: var(--ink);
-  word-break: break-word;
-}
-.body :deep(p) {
-  margin: 0 0 0.45em;
-}
-.body :deep(p:last-child) {
-  margin-bottom: 0;
-}
-.body :deep(h1), .body :deep(h2), .body :deep(h3),
-.body :deep(h4), .body :deep(h5), .body :deep(h6) {
-  font-family: var(--serif); line-height: 1.4; margin: 0.9em 0 0.35em; font-weight: 600;
-}
-.body :deep(h1) { font-size: 1.45em; }
-.body :deep(h2) { font-size: 1.3em; }
-.body :deep(h3) { font-size: 1.15em; }
-.body :deep(h4), .body :deep(h5), .body :deep(h6) { font-size: 1em; }
-.body :deep(:first-child) { margin-top: 0; }
-.body :deep(a) { color: var(--amber-soft); text-decoration: underline; text-underline-offset: 3px; overflow-wrap: anywhere; }
-.body :deep(blockquote) { margin: 0.5em 0; padding: 0.3em 0.8em; border-left: 3px solid var(--line-2); color: var(--ink-2); }
-.body :deep(hr) { border: 0; border-top: 1px solid var(--line-2); margin: 0.8em 0; }
-.body :deep(pre) { max-width: 100%; overflow-x: auto; padding: 12px; margin: 0.6em 0; background: var(--bg-sink); border: 1px solid var(--line); border-radius: 7px; tab-size: 2; }
-.body :deep(pre code) { display: block; border: 0; padding: 0; white-space: pre; overflow-wrap: normal; word-break: normal; background: transparent; }
-.body :deep(.task-list-item) { list-style: none; }
-.body :deep(ul),
-.body :deep(ol) {
-  padding-left: 1.5em;
-  margin: 0.2em 0 0.45em;
-}
-.body :deep(ul) {
-  list-style: disc;
-}
-.body :deep(ol) {
-  list-style: decimal;
-}
-.body :deep(li) {
-  margin: 0.15em 0;
-}
-.body :deep(strong) {
-  color: var(--amber-soft);
-  font-weight: 600;
-}
-.body :deep(code) {
-  font-family: var(--mono);
-  font-size: 0.88em;
-  background: var(--bg-sink);
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  padding: 0.1em 0.35em;
-}
-.body :deep(table) {
-  display: block;
-  overflow-x: auto;
-  border-collapse: collapse;
-  margin: 0.3em 0 0.6em;
-  font-size: 13px;
-  max-width: 100%;
-}
-.body :deep(th),
-.body :deep(td) {
-  border: 1px solid var(--line-2);
-  padding: 0.3em 0.7em;
-  text-align: left;
-  vertical-align: top;
-}
-.body :deep(th) {
-  color: var(--amber-soft);
-  background: var(--bg-sink);
-  font-weight: 600;
-  white-space: nowrap;
 }
 .caret {
   display: inline-block;

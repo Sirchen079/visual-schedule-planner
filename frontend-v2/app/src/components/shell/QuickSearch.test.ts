@@ -4,6 +4,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import { createApp, h, nextTick, ref, type App } from 'vue'
 import * as api from '../../api/search'
+import * as chat from '../../api/ai'
 import { registerFocusFormControl } from '../../composables/hotkeyPorts'
 import { useJournalStore } from '../../stores/journal'
 import { useHelpStore } from '../../stores/help'
@@ -41,7 +42,9 @@ beforeEach(async () => {
     ['/', 'today', '今日'], ['/calendar', 'calendar', '日历'], ['/board', 'board', '看板'],
     ['/journal', 'journal', '日记'], ['/settings', 'settings', '设置'],
   ].map(([path, name, title]) => ({ path, name, meta: { title, group: 'main' }, component: { render: () => null } }))
-  router = createRouter({ history: createMemoryHistory(), routes })
+  router = createRouter({ history: createMemoryHistory(), routes: [
+    ...routes, { path: '/chat', redirect: to => ({ path: '/', query: to.query }) },
+  ] })
   await router.push('/')
   document.body.innerHTML = '<div id="app"></div>'
   Object.assign(HTMLDialogElement.prototype, {
@@ -72,6 +75,36 @@ afterEach(() => {
 })
 
 describe('全局搜索', () => {
+  it('同一会话的多条消息按编号分页，先阅览再继续会话，路由不记录搜索词', async () => {
+    vi.spyOn(chat, 'conversationContext').mockResolvedValue({
+      title: '研究讨论', has_older: false, has_newer: false,
+      messages: [{ id: 31, text: '开题日期', role: 'user', attachments: [], created_at: '2026-09-09T11:00:00' }],
+    })
+    const hits = Array.from({ length: 33 }, (_, i) =>
+      ({ ...item, id: 12, title: '研究讨论', message_id: i + 1, excerpt: '开题日期' + (i + 1) }))
+    vi.mocked(api.searchLocal).mockImplementation(async ({ offset = 0, limit }) => [
+      group('chat', hits.slice(offset, offset + limit!), hits.length),
+    ])
+    getButton('对话').click()
+    await input('开题日期')
+    await vi.waitFor(() => expect(results()).toHaveLength(30))
+    getButton('查看更多结果').click()
+    await vi.waitFor(() => expect(results()).toHaveLength(33))
+    expect(selected().textContent).toContain('开题日期31')
+    key('Enter')
+    await vi.waitFor(() => expect(document.querySelector('.conversation-reader article')).toBeTruthy())
+    expect(chat.conversationContext).toHaveBeenCalledWith(12, 31, 'around', expect.anything())
+    expect(router.currentRoute.value.fullPath).toBe('/')
+    document.querySelector<HTMLButtonElement>('.conversation-reader .back')!.click()
+    await nextTick()
+    expect(open.value).toBe(true)
+    expect(selected().textContent).toContain('开题日期31')
+    key('Enter')
+    await vi.waitFor(() => expect(document.querySelector('.conversation-reader .primary')).toBeTruthy())
+    document.querySelector<HTMLButtonElement>('.conversation-reader .primary')!.click()
+    await vi.waitFor(() => expect(router.currentRoute.value.fullPath).toBe('/?conversation=12'))
+    expect(open.value).toBe(false)
+  })
   it('本机无匹配时可以带着关键词查看内置教程，不写入地址栏', async () => {
     await input('看到提醒')
     await vi.waitFor(() => expect(getButton('在使用教程中查找')).toBeTruthy())

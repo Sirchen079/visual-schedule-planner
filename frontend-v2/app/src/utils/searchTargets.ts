@@ -11,7 +11,7 @@ export const sources: Record<SearchScope, { label: string; placeholder: string; 
   journal: { label: '日记', placeholder: '已保存日记的日期、内容或心情', icon: 'journal' },
   file: { label: '资料', placeholder: '资料名或备注', icon: 'library' },
   project: { label: '研究', placeholder: '学习与研究项目的标题', icon: 'research' },
-  chat: { label: '对话', placeholder: '对话标题', icon: 'chat' },
+  chat: { label: '对话', placeholder: '会话标题、消息、问答或附件名', icon: 'chat' },
   habit: { label: '习惯', placeholder: '习惯名称或备注', icon: 'habits' },
   goal: { label: '目标', placeholder: '目标、备注、关键结果、关联习惯或任务标签', icon: 'goals' },
   ledger: { label: '账目', placeholder: '分类、商户、账户、备注、金额或 #编号', icon: 'ledger' },
@@ -104,7 +104,9 @@ export function resultSections(links: PageLink[], groups: SearchGroup[], overvie
   }
   for (const { kind, total, items: hits } of groups) {
     if (!hits.length) continue
-    const rows: SearchOption[] = hits.map(hit => ({ type: 'record', kind, hit, key: kind + hit.id }))
+    const rows: SearchOption[] = hits.map(hit => ({
+      type: 'record', kind, hit, key: kind + hit.id + (hit.message_id ? '-' + hit.message_id : ''),
+    }))
     if (overview && total > hits.length) rows.push({ type: 'more', kind, total, key: 'more-' + kind })
     section(sources[kind].label, total, rows)
   }

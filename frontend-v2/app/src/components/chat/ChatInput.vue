@@ -4,6 +4,7 @@
  * 审批 pending 或 run 进行中时发送禁用；409 冲突给友好提示（可关闭）。
  */
 import { computed, inject, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useResizeObserver } from '@vueuse/core'
 import { useConversationStore } from '../../stores/conversation'
 import { useRunStore } from '../../stores/run'
 import { CHAT_FOCUS_KEY } from '../../composables/hotkeyPorts'
@@ -23,6 +24,15 @@ const text = computed({ get: () => conv.draftText, set: value => { conv.draftTex
 const ownsRun = computed(() => run.conversationId === conv.activeId)
 const fileInput = ref<HTMLInputElement | null>(null)
 const ta = ref<HTMLTextAreaElement | null>(null)
+// 光标停在草稿末尾时，窗口变窄会增加折行，继续显示正在编辑的最后一行。
+let draftWidth = 0
+useResizeObserver(ta, ([entry]) => {
+  const el = ta.value
+  const width = entry.contentRect.width
+  if (el && width !== draftWidth && document.activeElement === el &&
+      el.selectionStart === el.value.length) el.scrollTop = el.scrollHeight
+  draftWidth = width
+})
 const draggingFiles = ref(false)
 const attachmentsDisabled = computed(() => run.isActive || conv.sending || conv.loading || conv.initializing || !!conv.remoteRunId)
 /** 计划模式：AI 先给 plan_card，批准后才执行（POST /ai/chat/stream body.plan_mode） */
@@ -38,7 +48,6 @@ function toggleBrainstorm(): void {
 }
 watch(() => conv.viewVersion, () => {
   planMode.value = false
-  if (ta.value) ta.value.style.height = 'auto'
 })
 
 /* c 键全局聚焦入口：App 级 provide 注册表（CHAT_FOCUS_KEY），本组件挂载时登记
@@ -62,6 +71,7 @@ function focusTa(): void {
   const end = el.value.length
   el.setSelectionRange(end, end)
 }
+defineExpose({ focusTa })
 
 // run 活跃/远端 run 时仍可发送：本地活跃 run 走运行中插话（steering，下一次工具调用后当轮消化），
 // 远端 run 走 v1 排队（QueueBar 可见），sendMessage 内部自动分流
@@ -201,11 +211,6 @@ function onDrop(e: DragEvent): void {
   void addFiles(Array.from(e.dataTransfer.files))
 }
 
-function autogrow(e: Event): void {
-  const el = e.target as HTMLTextAreaElement
-  el.style.height = 'auto'
-  el.style.height = `${Math.min(el.scrollHeight, 140)}px`
-}
 </script>
 
 <template>
@@ -242,7 +247,6 @@ function autogrow(e: Event): void {
         :placeholder="answering ? '可以先写下下一条消息…' : run.isActive ? '补充要求…' : brainstormMode ? '想讨论什么？写下你的想法…' : '告诉知时要做什么…'"
         :disabled="conv.initializing"
         @keydown="onKeydown"
-        @input="autogrow"
         @blur="conv.flushWorkspace()"
         @paste="onPaste"
       />
@@ -361,6 +365,7 @@ function autogrow(e: Event): void {
 }
 .ta {
   display: block;
+  field-sizing: content;
   width: 100%;
   border: none;
   outline: none;
@@ -371,8 +376,8 @@ function autogrow(e: Event): void {
   font-size: 14px;
   line-height: 1.6;
   padding: 2px 4px 12px;
-  min-height: 28px;
-  max-height: 140px;
+  min-height: 36px;
+  max-height: min(140px, 23dvh);
 }
 .ta::placeholder {
   color: var(--ink-faint);

@@ -11,8 +11,8 @@ import type { useRunStore } from '../../stores/run'
 export type RunStore = ReturnType<typeof useRunStore>
 
 export type ThreadItem =
-  | { kind: 'history-user'; id: number; text: string; attachments: { id: number; name: string }[] }
-  | { kind: 'history-assistant'; id: number; text: string; display: ConversationMessageDisplay }
+  | { kind: 'history-user'; id: number; at: string; text: string; attachments: { id: number; name: string }[] }
+  | { kind: 'history-assistant'; id: number; at: string; text: string; display: ConversationMessageDisplay }
   | { kind: 'sent'; text: string; attachments: { id: number; name: string }[] }
   | { kind: 'text'; seq: number; content: string }
   | { kind: 'reasoning'; seq: number; content: string }
@@ -45,6 +45,7 @@ export function buildTimeline({ messages, sentEchoAttachments = [], run, activeC
       items.push({
         kind: 'history-user',
         id: m.id,
+        at: m.created_at,
         text: m.display.text,
         attachments: (m.display.attachments ?? []).map((a) => ({ id: a.id, name: a.name })),
       })
@@ -58,7 +59,7 @@ export function buildTimeline({ messages, sentEchoAttachments = [], run, activeC
         if (!display.text && !display.reasoning && !display.questions?.length && !tools?.length) continue
         display = { ...display, status: undefined, tools }
       }
-      items.push({ kind: 'history-assistant', id: m.id, text: display.text, display })
+      items.push({ kind: 'history-assistant', id: m.id, at: m.created_at, text: display.text, display })
     }
   }
   if (!run.conversationId || (activeConversationId !== undefined && run.conversationId !== activeConversationId)) return items

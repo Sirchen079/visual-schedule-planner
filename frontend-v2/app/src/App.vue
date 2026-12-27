@@ -189,8 +189,10 @@ watch(() => [route.path, route.query.conversation] as const, ([, id], old) => {
   else if (old && old[0] !== route.path) chatDrawerOpen.value = false
 }, { immediate: true })
 const onNarrowMQChange = (e: MediaQueryListEvent): void => {
+  const readingChat = chatPanel.value?.listOpen || !!document.activeElement?.closest('#assistant-panel')
   isNarrow.value = e.matches
-  chatDrawerOpen.value = false
+  chatDrawerOpen.value = e.matches && readingChat
+  if (!e.matches && readingChat && settings.chatCollapsed) setChat(true)
 }
 
 /** 抽屉开着才注册 tier 2 的 Esc 分层条目（守卫 4 第②层），关了即注销（照 FocusBar 模式）。 */
@@ -513,7 +515,7 @@ watch(
 
 /* ---- 窄屏对话抽屉 ----
  * 背衬从导航轨右缘铺起：轨道保持可点（再点「对话」即收起、可直接切视图）。
- * 层谱（全壳升序）：内容区(auto) < 番茄钟条(25) < 会话列表(30) < 背衬(35) <
+ * 层谱（全壳升序）：内容区(auto) < 番茄钟条(25) < 背衬(35) <
  * 抽屉(36) < 通知面板(40/41) < 事件详情卡(60) < 速查浮层(70)。
  */
 .chat-drawer-backdrop {

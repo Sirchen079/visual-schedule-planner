@@ -15,7 +15,8 @@
 const BOARD_BASE_CSS = [
   ':root { --board-bg: #f7f3ea; --board-ink: #33302a; }',
   "html[data-theme='dark'] { --board-bg: #221f1a; --board-ink: #e7e3d9; }",
-  'html { background: var(--board-bg); }',
+  'html { background: var(--board-bg); color-scheme: light; }',
+  "html[data-theme='dark'] { color-scheme: dark; }",
   'body { margin: 0; background: var(--board-bg); color: var(--board-ink); font-family: system-ui, sans-serif; }',
 ].join('\n')
 
@@ -105,6 +106,11 @@ const RUNTIME_JS = `(function(){
     else if (d.type === 'blackboard:finalize' && typeof d.html === 'string') mount(d.html, true);
     else if (d.type === 'blackboard:theme' && (d.theme === 'dark' || d.theme === 'light')) {
       document.documentElement.setAttribute('data-theme', d.theme);
+    }
+  });
+  window.addEventListener('keydown', function(e){
+    if (e.key === 'Escape' && !e.isComposing && !e.defaultPrevented && !e.repeat) {
+      parent.postMessage({ type: 'blackboard:escape' }, '*');
     }
   });
   try { parent.postMessage({ type: 'blackboard:ready' }, '*'); } catch (_) {}
@@ -237,6 +243,7 @@ export type BoardGuestMessage =
 /** 宿主侧收到的 iframe 消息（握手 / 错误回报 / 高度回报）。 */
 export type BoardHostMessage =
   | { type: 'blackboard:ready' }
+  | { type: 'blackboard:escape' }
   | { type: 'blackboard:error'; kind: 'script' | 'promise'; message: string; detail: string }
   | { type: 'blackboard:height'; height: number }
 
@@ -244,6 +251,7 @@ export function parseBoardMessage(data: unknown): BoardHostMessage | null {
   if (!data || typeof data !== 'object') return null
   const d = data as Record<string, unknown>
   if (d.type === 'blackboard:ready') return { type: 'blackboard:ready' }
+  if (d.type === 'blackboard:escape') return { type: 'blackboard:escape' }
   if (d.type === 'blackboard:error' && typeof d.message === 'string' && d.message) {
     return { type: 'blackboard:error',
       kind: d.kind === 'promise' ? 'promise' : 'script',

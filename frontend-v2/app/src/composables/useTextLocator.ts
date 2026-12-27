@@ -3,7 +3,7 @@ import { textMatches } from '../utils/textMatches'
 
 /** 在渲染后的正文定位，不改变排版、复制内容或滚动容器之外的位置。 */
 export function useTextLocator(
-  name: 'report' | 'guide',
+  name: 'report' | 'guide' | 'conversation',
   paper: Ref<HTMLElement | undefined>,
   content: Ref<HTMLElement | undefined>,
   query: () => string,

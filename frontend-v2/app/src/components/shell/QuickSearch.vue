@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import type { SearchScope } from '../../api/search'
+import type { SearchHit, SearchScope } from '../../api/search'
 import { useLocalSearch } from '../../composables/useLocalSearch'
 import { getFocusFormControl } from '../../composables/hotkeyPorts'
 import { useJournalStore } from '../../stores/journal'
@@ -13,6 +13,8 @@ import AppIcon from '../AppIcon.vue'
 import MatchText from '../MatchText.vue'
 
 const props = defineProps<{ open: boolean }>()
+const ConversationReader = defineAsyncComponent(() => import('../chat/ConversationReader.vue'))
+const message = ref<SearchHit>()
 const emit = defineEmits<{ close: []; shortcuts: []; navigate: [] }>()
 const router = useRouter()
 const journal = useJournalStore()
@@ -49,6 +51,7 @@ function focusInput(select = false) {
 }
 watch(() => props.open, async open => {
   if (!open) {
+    message.value = undefined
     dialog.value?.close()
     return
   }
@@ -93,6 +96,10 @@ async function loadNext() {
 }
 async function choose(row: SearchOption) {
   if (row.type === 'more') return narrow(row.kind)
+  if (row.type === 'record' && row.kind === 'chat' && row.hit.message_id) {
+    message.value = row.hit
+    return
+  }
   if (row.type === 'timer') {
     emit('close')
     await nextTick()
@@ -107,6 +114,13 @@ async function choose(row: SearchOption) {
     useReportsStore().incoming = { id: Number(row.hit.id), term: term.value }
   }
   const target = row.type === 'link' ? row.link.target : hitTarget(row.kind, row.hit)
+  emit('navigate')
+  emit('close')
+  await router.push(target)
+}
+async function resumeChat() {
+  if (!message.value) return
+  const target = hitTarget('chat', message.value)
   emit('navigate')
   emit('close')
   await router.push(target)
@@ -219,6 +233,8 @@ function handleKey(event: KeyboardEvent) {
       </div>
     </dialog>
   </Teleport>
+  <ConversationReader v-if="open && message?.message_id" :cid="message.id" :mid="message.message_id" :term="term"
+    @close="message = undefined" @resume="resumeChat" />
 </template>
 
 <style scoped>

@@ -123,6 +123,7 @@ describe('流式裁尾', () => {
 describe('宿主消息解析', () => {
   it('握手、错误、高度、无关消息', () => {
     expect(parseBoardMessage({ type: 'blackboard:ready' })).toEqual({ type: 'blackboard:ready' })
+    expect(parseBoardMessage({ type: 'blackboard:escape' })).toEqual({ type: 'blackboard:escape' })
     expect(parseBoardMessage({ type: 'blackboard:error', kind: 'promise', message: 'boom', detail: 'stack' }))
       .toEqual({ type: 'blackboard:error', kind: 'promise', message: 'boom', detail: 'stack' })
     expect(parseBoardMessage({ type: 'blackboard:error', kind: 'weird', message: 'x' }))
