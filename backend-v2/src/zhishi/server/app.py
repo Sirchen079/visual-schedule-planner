@@ -280,7 +280,14 @@ def main() -> None:
     import uvicorn
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=8000)
+    operation = parser.add_mutually_exclusive_group()
+    operation.add_argument("--backup-to", metavar="DIRECTORY")
+    operation.add_argument("--restore-copy", metavar="ARCHIVE")
     args = parser.parse_args()
+    if args.backup_to or args.restore_copy:
+        from zhishi.infra.backup import run_cli
+        run_cli(Settings().data_root, args.backup_to, args.restore_copy)
+        return
     app = create_app(port=args.port)
     server = uvicorn.Server(uvicorn.Config(
         app, host="127.0.0.1", port=args.port, log_config=None))
