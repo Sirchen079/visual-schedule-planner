@@ -76,6 +76,57 @@ def test_briefing_keeps_seven_days(db):
     assert "近 7 天专注 130 分钟" in reports.build_rule_briefing(data)
 
 
+def test_briefing_uses_current_minute_and_retains_completed_tasks(db, monkeypatch):
+    moment = stamp("12-03 14:30:57")
+    monkeypatch.setattr(reports, "local_now", lambda: moment)
+    seed(db)
+    db.add_all([
+        Task(title="当前分钟", created_at=moment, due_date=stamp("12-03 00:00"), due_time="14:30"),
+        Task(title="没有时刻", created_at=moment, due_date=stamp("12-03 00:00")),
+        Task(title="上午送达", created_at=moment, due_date=stamp("12-03 00:00"), due_time="09:53"),
+    ])
+    db.commit()
+    data = reports.collect_data(db, "briefing", moment.date())
+    assert data["summary"]["overdue"] == 3
+    assert data["summary"]["due_today"] == 2
+    assert data["overdue"] == ["到期未交", "上午送达", "去图书馆"]
+    assert data["due_in_period"] == ["当前分钟", "没有时刻"]
+    assert data["completed"] == ["写 [A](x)"]
+    assert data["trend"][0]["completed"] == 1
+    assert data["by_tag"][0]["tag"] == "阅读"
+
+
+def test_final_microseconds_stay_on_the_right_day(db):
+    first = stamp("12-07 23:59:59.999999")
+    db.add_all([Task(title="上一周", created_at=first),
+                Task(title="下一周", created_at=first + timedelta(microseconds=1))])
+    db.commit()
+    assert review.overview(db, "daily", first.date()).created_count == 1
+    assert review.overview(db, "weekly", first.date()).days[-1].created == 1
+    assert review.overview(db, "weekly", date(2025, 12, 8)).days[0].created == 1
+
+
+def test_create_done_and_reopen_consistent_across_views(db):
+    from freezegun import freeze_time
+
+    from zhishi.domain import stats
+    from zhishi.domain.tasks import service
+    from zhishi.domain.tasks.schemas import TaskCreate
+
+    when = stamp("12-03 10:15:42")
+    with freeze_time(when):
+        task = service.create_task(db, TaskCreate(title="复核", status="done",
+                                                priority="high", tag_names=["实验"]))
+        assert task.created_at == task.completed_at == when
+        assert review.overview(db, "daily", when.date()).completed_count == 1
+        assert stats.daily(db, 1) == [{"date": "2025-12-03", "completed": 1, "created": 1}]
+        assert stats.by_priority(db)[0] == {"priority": "high", "todo": 0, "doing": 0, "done": 1}
+        assert stats.by_tag(db) == [{"tag": "实验", "total": 1, "done": 1}]
+        service.update_task(db, task.id, status="todo")
+        assert review.overview(db, "weekly", when.date()).completed_count == 0
+        assert stats.daily(db, 1)[0]["completed"] == 0
+
+
 def test_cross_year_and_empty_period(db):
     data = review.overview(db, "weekly", date(2026, 1, 1))
     assert data.period_start == date(2025, 12, 29)
@@ -149,11 +200,15 @@ def test_find_past_reports_with_cursor_and_literal_search(client):
     found = client.post("/ai/reports/search", json={"q": "école"})
     assert found.headers["cache-control"] == "no-store"
     first = found.json()
-    assert len(first) == 50
+    assert len(first) == 50 and not any("content" in r for r in first)
     second = client.get("/ai/reports", params={"before_id": first[-1]["id"]}).json()
     assert len(second) == 11
     assert len({row["id"] for row in first + second}) == 61
-    assert client.post("/ai/reports/search", json={"q": "%_"}).json() == [second[-4]]
+    hit_entry = {k: v for k, v in second[-4].items() if k != "content"}
+    assert client.post("/ai/reports/search", json={"q": "%_"}).json() == [hit_entry]
+    assert client.post("/ai/reports/search", json={
+        "day": "2025-01-04", "report_type": "daily", "before_id": first[-1]["id"],
+    }).json() == [hit_entry]
     assert client.post("/ai/reports/search", json={"q": "日报 2025-02-28"}).json() == [first[2]]
     assert client.get("/ai/reports", params={"report_type": "weekly"}).json() == []
     result = client.post("/api/search", json={"query": "%_x", "scope": "report"}).json()[0]

@@ -1,10 +1,9 @@
 """报告路由：生成（TestModel 离线）/失败 422/列表/详情/删除/晨报幂等与规则降级。"""
-from datetime import date
-
 import pytest
 from fastapi.testclient import TestClient
 from pydantic_ai.models.test import TestModel
 
+from zhishi.infra.local_clock import local_now
 from zhishi.server.app import create_app
 
 
@@ -47,7 +46,7 @@ def test_create_daily_report_200(client, monkeypatch):
     assert body["report_type"] == "daily"
     assert body["content"].strip() != ""
     assert body["model_name"] == "test-model"
-    assert body["period_start"] == date.today().isoformat()
+    assert body["period_start"] == local_now().date().isoformat()
 
 
 def test_create_report_without_config_400(client):
@@ -67,6 +66,28 @@ def test_create_report_model_failure_422(client, monkeypatch):
     r = client.post("/ai/reports/daily", json={})
     assert r.status_code == 422
     assert "网关超时" in r.json()["detail"]
+
+
+@pytest.mark.parametrize(("status", "reason"), [(400, "接口格式"), (401, "API 密钥"), (429, "额度"), (503, "稍后")])
+def test_model_error_gives_action_without_dumping_provider_payload(client, monkeypatch, status, reason):
+    from pydantic_ai.exceptions import ModelHTTPError
+
+    from zhishi.domain import reports
+
+    add_enabled_config(client)
+
+    def reject(*args):
+        raise ModelHTTPError(status, "unit", body={"message": "internal-payload"})
+
+    monkeypatch.setattr(reports, "build_model", reject)
+    result = client.post("/ai/reports/weekly", json={})
+    assert result.status_code == 422
+    text = result.json()["detail"]
+    assert str(status) in text and reason in text
+    assert "internal-payload" not in text
+    assert client.get("/ai/reports").json() == []
+    local = client.post("/ai/reports/weekly", json={"local": True})
+    assert local.status_code == 200 and local.json()["model_name"] == "local"
 
 
 def test_create_report_unknown_type_422(client, monkeypatch):
@@ -105,6 +126,7 @@ def test_briefing_today_idempotent_with_config(client, monkeypatch):
     # 启动调度器在 07:00 后可能已用规则文案生成今日晨报（符合规格的产品行为）——
     # 先清掉并禁用调度判定，保证本测试任何时刻运行都走「配置+模型」路径。
     from sqlalchemy import delete as sa_delete
+
     from zhishi.domain import reports as reports_mod
     from zhishi.domain.models import AIReport
     with client.app.state.session_factory() as db:

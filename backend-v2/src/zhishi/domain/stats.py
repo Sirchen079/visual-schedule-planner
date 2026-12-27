@@ -1,12 +1,16 @@
 """确定性统计：summary/daily/by_tag/by_priority + 逾期风险分。不依赖 AI。"""
 from __future__ import annotations
-from datetime import datetime, timedelta
-from pydantic import BaseModel
-from sqlalchemy import select
-from sqlalchemy.orm import Session, selectinload
-from zhishi.domain.models import Task
-from zhishi.domain.tasks.deadlines import deadline_minute
 
+from collections import Counter
+from datetime import date, datetime, time, timedelta
+
+from pydantic import BaseModel
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from zhishi.domain.models import Tag, Task, task_tag
+from zhishi.domain.tasks.deadlines import deadline_minute
+from zhishi.infra.local_clock import local_now
 
 # ---- typed 响应面（openapi 200 schema 定型；字段即各函数回包实形） ----
 
@@ -50,62 +54,78 @@ class RiskItem(BaseModel):
     due_date: str | None = None
 
 
-def _active(db: Session) -> list[Task]:
-    return list(db.scalars(select(Task).where(Task.deleted_at.is_(None))
-                           .options(selectinload(Task.tags))))
-
-
-def summary(db: Session) -> dict:
-    tasks = _active(db)
-    now = datetime.now().replace(second=0, microsecond=0)
-    week_end = now.date() + timedelta(days=7)
-    deadlines = [deadline_minute(t) for t in tasks if t.status != "done" and t.due_date]
+def task_snapshot(db: Session, now: datetime, limit: int = 0) -> dict:
+    """汇总与晨报名单从同一批截止分钟生成，取样不截断总数。"""
+    now = now.replace(second=0, microsecond=0)
+    counts = Counter()
+    week_end = now.date().toordinal() + 7
+    overdue, today = [], []
+    due_week = 0
+    rows = db.execute(select(Task.id, Task.status, Task.title, Task.due_date, Task.due_time)
+                      .where(Task.deleted_at.is_(None), Task.created_at <= datetime.combine(now.date(), time.max)))
+    for row in rows:
+        counts[row.status] += 1
+        if row.status == "done" or row.due_date is None:
+            continue
+        due = deadline_minute(row)
+        if due < now:
+            overdue.append((due, row.id, row.title))
+        elif due.date().toordinal() < week_end:
+            due_week += 1
+            if due.date() == now.date():
+                today.append((due, row.id, row.title))
     return {
-        "todo": sum(1 for t in tasks if t.status == "todo"),
-        "doing": sum(1 for t in tasks if t.status == "doing"),
-        "done": sum(1 for t in tasks if t.status == "done"),
-        "overdue": sum(1 for due in deadlines if due < now),
-        "due_today": sum(1 for due in deadlines if due >= now and due.date() == now.date()),
-        "due_7d": sum(1 for due in deadlines if due >= now and due.date() < week_end),
+        "summary": {"todo": counts["todo"], "doing": counts["doing"], "done": counts["done"],
+                    "overdue": len(overdue), "due_today": len(today), "due_7d": due_week},
+        "overdue": [t for _, _, t in sorted(overdue)[:limit]] if limit else [],
+        "due_in_period": [t for _, _, t in sorted(today)[:limit]] if limit else [],
     }
 
 
+def summary(db: Session) -> dict:
+    return task_snapshot(db, local_now().replace(tzinfo=None))["summary"]
+
+
 def daily(db: Session, days: int = 14) -> list[dict]:
-    tasks = _active(db)
-    span = [(datetime.now() - timedelta(days=i)).date() for i in range(days - 1, -1, -1)]
-    return [{"date": d.isoformat(),
-             "completed": sum(1 for t in tasks if t.completed_at and t.completed_at.date() == d),
-             "created": sum(1 for t in tasks if t.created_at.date() == d)} for d in span]
+    today = local_now().date()
+    first = today - timedelta(days=days - 1)
+    added, done = Counter(), Counter()
+    for created, completed, status in db.execute(
+            select(Task.created_at, Task.completed_at, Task.status).where(
+                Task.deleted_at.is_(None), (Task.created_at >= first) | (Task.completed_at >= first))):
+        added[created.date()] += 1
+        if completed and status == "done":
+            done[completed.date()] += 1
+    return [{"date": d.isoformat(), "completed": done[d], "created": added[d]}
+            for d in (first + timedelta(days=n) for n in range(days))]
 
 
-def by_tag(db: Session) -> list[dict]:
-    tasks = _active(db)
-    counter: dict[str, dict] = {}
-    for t in tasks:
-        for tag in t.tags:
-            entry = counter.setdefault(tag.name, {"tag": tag.name, "total": 0, "done": 0})
-            entry["total"] += 1
-            entry["done"] += 1 if t.status == "done" else 0
-    return sorted(counter.values(), key=lambda x: -x["total"])
+def by_tag(db: Session, *, through: date | None = None) -> list[dict]:
+    stmt = (
+        select(Tag.name, func.count(), func.count().filter(Task.status == "done"))
+        .select_from(task_tag).join(Task, Task.id == task_tag.c.task_id)
+        .join(Tag, Tag.id == task_tag.c.tag_id)
+        .where(Task.deleted_at.is_(None))
+        .group_by(Tag.id).order_by(func.count().desc(), Tag.name)
+    )
+    if through:
+        stmt = stmt.where(Task.created_at <= datetime.combine(through, time.max))
+    return [{"tag": tag, "total": total, "done": done} for tag, total, done in db.execute(stmt)]
 
 
 def by_priority(db: Session) -> list[dict]:
-    tasks = _active(db)
-    return [{"priority": p,
-             "todo": sum(1 for t in tasks if t.priority == p and t.status == "todo"),
-             "doing": sum(1 for t in tasks if t.priority == p and t.status == "doing"),
-             "done": sum(1 for t in tasks if t.priority == p and t.status == "done")}
-            for p in ("high", "medium", "low")]
+    counts = Counter(db.execute(select(Task.priority, Task.status)
+                                .where(Task.deleted_at.is_(None))))
+    return [{"priority": priority, **{s: counts[priority, s] for s in ("todo", "doing", "done")}}
+            for priority in ("high", "medium", "low")]
 
 
 def risk(db: Session, limit: int = 10) -> list[dict]:
     """规则分：逾期 50 起（每满 1 天 +5，至 +20）；2 天内截止且进度<半 30；
     进行中停滞 3 天 20；高优且无截止无排期 15。"""
-    now = datetime.now().replace(second=0, microsecond=0)
+    now = local_now().replace(tzinfo=None, second=0, microsecond=0)
     out = []
-    for t in _active(db):
-        if t.status == "done":
-            continue
+    for t in db.scalars(select(Task).where(Task.deleted_at.is_(None), Task.status != "done")):
         score = 0
         due = deadline_minute(t)
         if due and due < now:

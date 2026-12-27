@@ -4,10 +4,10 @@
 from __future__ import annotations
 
 import json
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from datetime import time as dtime
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from zhishi.agent.providers import build_model, oneshot_text  # 测试 monkeypatch 锚点
@@ -26,20 +26,28 @@ def _morning(db: Session, target: date) -> dict:
     from zhishi.domain.focus.service import time_stats
     from zhishi.domain.insights import compute_insights
 
-    day = datetime.combine(target, dtime.min)
+    now = local_now().replace(tzinfo=None)
+    today = target == now.date()
+    if not today:
+        now = datetime.combine(target, dtime.min)
+    end = datetime.combine(target, dtime.max)
+    start = datetime.combine(target, dtime.min)
+    created = db.scalar(select(func.count()).select_from(Task).where(
+        Task.deleted_at.is_(None), Task.created_at.between(start, end)))
+    completed = list(db.scalars(select(Task.title).where(
+        Task.deleted_at.is_(None), Task.status == "done", Task.completed_at.between(start, end))
+        .order_by(Task.completed_at.desc(), Task.id.desc())))
     focus = time_stats(db, days=7, through=target)
     focus["by_task"] = focus["by_task"][:TASK_LIMIT]
-    pending = select(Task.title).where(Task.deleted_at.is_(None), Task.status != "done").order_by(
-        Task.due_date, Task.due_time, Task.id).limit(TASK_LIMIT)
     return {
         "report_type": "briefing",
         "period": {"start": str(target), "end": str(target)},
-        "summary": stats.summary(db),
-        "insights": compute_insights(db, limit=5),
+        **stats.task_snapshot(db, now, TASK_LIMIT),
+        "trend": [{"date": str(target), "created": created, "completed": len(completed)}],
+        "completed": completed[:TASK_LIMIT],
+        "by_tag": stats.by_tag(db, through=target)[:10],
+        "insights": compute_insights(db, limit=5) if today else [],
         "focus": focus,
-        "overdue": list(db.scalars(pending.where(Task.due_date < day))),
-        "due_in_period": list(db.scalars(pending.where(
-            Task.due_date >= day, Task.due_date < day + timedelta(days=1)))),
     }
 
 
@@ -134,9 +142,7 @@ def build_rule_briefing(data: dict) -> str:
     overdue = data.get("overdue") or []
     due_today = data.get("due_in_period") or data.get("due_today") or []
     if overdue:
-        lines.append(f"有 {summary.get('overdue', len(overdue))} 项逾期，"
-                     f"优先处理：「{overdue[0]}」" +
-                     (f"等 {len(overdue)} 项" if len(overdue) > 1 else "") + "。")
+        lines.append(f"有 {summary.get('overdue', len(overdue))} 项逾期，优先处理「{overdue[0]}」。")
     if due_today:
         lines.append("今日截止：" + "、".join(f"「{t}」" for t in due_today[:3]) +
                      ("等。" if len(due_today) > 3 else "。"))

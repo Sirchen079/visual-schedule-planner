@@ -15,7 +15,7 @@ from zhishi.infra.local_clock import local_now
 def compute_insights(db: Session, limit: int = 5) -> list[dict]:
     out: list[dict] = []
     out += _habit_insights(db)
-    out += _task_insights(db)
+    out += _task_insights(db, limit)
     out.sort(key=lambda x: {"high": 0, "mid": 1, "low": 2}[x["severity"]])
     return out[:limit]
 
@@ -36,25 +36,24 @@ def _habit_insights(db: Session) -> list[dict]:
     return out
 
 
-def _task_insights(db: Session) -> list[dict]:
+def _task_insights(db: Session, limit: int) -> list[dict]:
     out = []
     soon = local_now().replace(tzinfo=None) + timedelta(days=2)
-    tasks = db.scalars(
-        select(Task).where(
+    tasks = db.execute(
+        select(Task.title, Task.due_date, Task.subtasks.any()).where(
             Task.deleted_at.is_(None),
             Task.status != "done",
             Task.priority == "high",
             Task.due_date.is_not(None),
             Task.due_date <= soon,
-        )
+        ).order_by(Task.due_date, Task.id).limit(limit)
     ).all()
-    for task in tasks:
-        has_subs = bool(task.subtasks)
+    for title, due_date, has_subs in tasks:
         out.append(
             {
                 "kind": "urgent_unplanned",
                 "severity": "high",
-                "text": f"高优任务「{task.title}」临近截止（{task.due_date:%m-%d}），"
+                "text": f"高优任务「{title}」临近截止（{due_date:%m-%d}），"
                 f"{'尚无子任务拆解' if not has_subs else '注意检查拆解与排期'}。",
             }
         )

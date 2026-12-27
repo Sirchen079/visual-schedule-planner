@@ -6645,7 +6645,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "$ref": "#/components/schemas/ReportOut"
+                    "$ref": "#/components/schemas/ReportEntry"
                   },
                   "type": "array",
                   "title": "Response Search Reports Ai Reports Search Post"
@@ -18780,6 +18780,50 @@
         "type": "object",
         "title": "ReportBody"
       },
+      "ReportEntry": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "report_type": {
+            "type": "string",
+            "title": "Report Type"
+          },
+          "period_start": {
+            "type": "string",
+            "title": "Period Start"
+          },
+          "period_end": {
+            "type": "string",
+            "title": "Period End"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "model_name": {
+            "type": "string",
+            "title": "Model Name"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "report_type",
+          "period_start",
+          "period_end",
+          "title",
+          "model_name",
+          "created_at"
+        ],
+        "title": "ReportEntry",
+        "description": "报告目录。正文只在打开单份报告时读取。"
+      },
       "ReportOut": {
         "properties": {
           "id": {
@@ -18802,10 +18846,6 @@
             "type": "string",
             "title": "Title"
           },
-          "content": {
-            "type": "string",
-            "title": "Content"
-          },
           "model_name": {
             "type": "string",
             "title": "Model Name"
@@ -18813,6 +18853,10 @@
           "created_at": {
             "type": "string",
             "title": "Created At"
+          },
+          "content": {
+            "type": "string",
+            "title": "Content"
           }
         },
         "type": "object",
@@ -18822,12 +18866,11 @@
           "period_start",
           "period_end",
           "title",
-          "content",
           "model_name",
-          "created_at"
+          "created_at",
+          "content"
         ],
-        "title": "ReportOut",
-        "description": "报告实形（前端 Report 手写类型收敛依据）。\nperiod_start/end 为 ISO 日期串、created_at 为 ISO 时间串——与 _out 既有回包一致。"
+        "title": "ReportOut"
       },
       "ReportSearch": {
         "properties": {

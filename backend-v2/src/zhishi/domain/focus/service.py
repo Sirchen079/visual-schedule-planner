@@ -173,8 +173,9 @@ def time_stats(db: Session, days: int = 7, *, through: date | None = None) -> di
     for log in list_logs(db, days, through=through):
         if log.ended_at is None or log.kind != "focus":
             continue
-        key = log.task_id if log.task_id is not None else log.task_title
-        titles.setdefault(key, log.task_title or "未命名")
+        label = log.task_title or "自由专注"
+        key = log.task_id if log.task_id is not None else label
+        titles.setdefault(key, label)
         for day, minutes in daily_minutes(log, since, until):
             by_day[day] += minutes
             by_task[key] += minutes

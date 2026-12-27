@@ -40,6 +40,14 @@ def test_calendar_days_ignore_yesterday_break_and_unfinished_work(db):
     assert json.loads(get_time_stats(db, days=1, through="2025-12-27")) == stats
 
 
+def test_free_timer_distinct_from_a_literal_title(db):
+    fs.save_log(db, entry("12-27 10:00", "12-27 10:25"))
+    fs.save_log(db, entry("12-27 11:00", "12-27 11:10", task_title="未命名"))
+    stats = fs.time_stats(db, 1, through=date(2025, 12, 27))
+    assert stats["by_task"] == [{"task_title": "自由专注", "minutes": 25},
+                                {"task_title": "未命名", "minutes": 10}]
+
+
 def test_pause_reopen_across_days_end_while_paused(db):
     with freeze_time("2025-12-30 23:48:20"):
         row = fs.start_timer(db, TimerStart(task_title="专题"))

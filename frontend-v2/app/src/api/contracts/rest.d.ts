@@ -6406,10 +6406,26 @@ export interface components {
             local?: boolean;
         };
         /**
-         * ReportOut
-         * @description 报告实形（前端 Report 手写类型收敛依据）。
-         *     period_start/end 为 ISO 日期串、created_at 为 ISO 时间串——与 _out 既有回包一致。
+         * ReportEntry
+         * @description 报告目录。正文只在打开单份报告时读取。
          */
+        ReportEntry: {
+            /** Id */
+            id: number;
+            /** Report Type */
+            report_type: string;
+            /** Period Start */
+            period_start: string;
+            /** Period End */
+            period_end: string;
+            /** Title */
+            title: string;
+            /** Model Name */
+            model_name: string;
+            /** Created At */
+            created_at: string;
+        };
+        /** ReportOut */
         ReportOut: {
             /** Id */
             id: number;
@@ -6421,12 +6437,12 @@ export interface components {
             period_end: string;
             /** Title */
             title: string;
-            /** Content */
-            content: string;
             /** Model Name */
             model_name: string;
             /** Created At */
             created_at: string;
+            /** Content */
+            content: string;
         };
         /** ReportSearch */
         ReportSearch: {
@@ -12427,7 +12443,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ReportOut"][];
+                    "application/json": components["schemas"]["ReportEntry"][];
                 };
             };
             /** @description Validation Error */

@@ -71,10 +71,12 @@ def overview(db: Session, kind: ReviewKind, day: date) -> Review:
     days = (end - start).days + 1
     stats = time_stats(db, days=days, through=end)
     daily = {item.date: item for item in (ReviewDay(**r) for r in stats["by_day"])}
+    # SQLite date() 将 23:59:59.999500 四舍五入到次日，直接按本地日期前缀分组。
+    created_day = func.substr(Task.created_at, 1, 10)
     for created, count in db.execute(
-        select(func.date(Task.created_at), func.count(Task.id))
+        select(created_day, func.count(Task.id))
         .where(Task.deleted_at.is_(None), Task.created_at.between(first, last))
-        .group_by(func.date(Task.created_at))
+        .group_by(created_day)
     ):
         daily[date.fromisoformat(created)].created = count
 

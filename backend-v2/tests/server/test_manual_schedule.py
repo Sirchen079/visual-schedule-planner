@@ -55,6 +55,8 @@ def test_failed_first_schedule_leaves_no_task(task):
 def test_move_clear_and_remove_leave_task_intact(task):
     client, record = task
     tid = record["id"]
+    before = client.get(f"/api/tasks/{tid}").json()
+    assert before == {**record, "focus_minutes": 0}
     body = {"task_id": tid, "date": DAY, "start_time": "09:30", "end_time": "10:15", "note": "看原始数据"}
     created = client.post(ENTRIES + "?create_only=true", json=body)
     assert created.status_code == 201
@@ -68,7 +70,7 @@ def test_move_clear_and_remove_leave_task_intact(task):
     assert saved(client, tid) == [cleared.json()]
     assert client.delete(url).status_code == 204
     assert saved(client, tid) == []
-    assert client.get(f"/api/tasks/{tid}").json() == record
+    assert client.get(f"/api/tasks/{tid}").json() == before
     items = client.get(f"/api/schedule/agenda?start={DAY}&end={OTHER}").json()
     assert [i["kind"] for i in items] == ["task_due"]
 

@@ -1,12 +1,16 @@
 from __future__ import annotations
+
 import json
 from datetime import datetime
+
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
+
 from zhishi.domain.models import Subtask, Tag, Task
-from zhishi.domain.tasks.recurrence import advance_occurrence, next_rrule_occurrence, remaining_rule
 from zhishi.domain.tasks.deadlines import deadline_time
+from zhishi.domain.tasks.recurrence import advance_occurrence, next_rrule_occurrence, remaining_rule
 from zhishi.domain.tasks.schemas import SubtaskRead, TaskCreate, TaskRead, TaskUpdate
+from zhishi.infra.local_clock import local_now
 
 TAG_COLORS = ["#ef4444", "#f97316", "#eab308", "#22c55e", "#06b6d4", "#6366f1", "#a855f7"]
 
@@ -35,7 +39,10 @@ def _load(db: Session, task_id: int, include_deleted: bool = False) -> Task:
 
 
 def create_task(db: Session, payload: TaskCreate, *, commit: bool = True) -> Task:
+    created = local_now().replace(tzinfo=None)
     task = Task(
+        created_at=created, updated_at=created,
+        completed_at=created if payload.status == "done" else None,
         title=payload.title, notes=payload.notes, due_date=payload.due_date,
         due_time=payload.due_time, remind_offsets=_serialize_offsets(payload.remind_offsets),
         priority=payload.priority, status=payload.status, start_date=payload.start_date,
@@ -106,7 +113,7 @@ def update_task(db: Session, task_id: int, **fields) -> Task:
 def complete_task(db: Session, task: Task) -> None:
     """直接完成和完成最后一个步骤走相同的事务。每一期只推进一次。"""
     task.status = "done"
-    task.completed_at = datetime.now()
+    task.completed_at = local_now().replace(tzinfo=None)
     if task.due_date is None or task.next_task_id is not None:
         return
     if task.recur_rrule:
@@ -121,6 +128,7 @@ def complete_task(db: Session, task: Task) -> None:
     if task.next_task_id is not None:
         return
     clone = Task(
+        created_at=task.completed_at, updated_at=task.completed_at,
         title=task.title, notes=task.notes, due_date=nxt, due_time=task.due_time,
         remind_offsets=task.remind_offsets, priority=task.priority, status="todo",
         start_date=None, recur_rule="none" if task.recur_rrule else task.recur_rule, recur_interval=task.recur_interval,
@@ -135,7 +143,7 @@ def complete_task(db: Session, task: Task) -> None:
 
 
 def soft_delete_task(db: Session, task_id: int, *, commit: bool = True) -> None:
-    _load(db, task_id).deleted_at = datetime.now()
+    _load(db, task_id).deleted_at = local_now().replace(tzinfo=None)
     if commit:
         db.commit()
     else:
