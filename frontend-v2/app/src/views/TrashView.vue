@@ -58,6 +58,10 @@ const panels = reactive<Panel[]>((Object.keys(labels) as Kind[]).map(kind => ({
   kind, rows: [], loading: true, error: '',
 })))
 const selected = ref<Kind | 'all'>('all')
+const { id: taskId } = useLocatedRecord('task', () => panels.find(p => p.kind === 'task')!.rows,
+  () => { selected.value = 'task' })
+const { id: fileId } = useLocatedRecord('file', () => panels.find(p => p.kind === 'file')!.rows,
+  () => { selected.value = 'file' })
 const { id: located } = useLocatedRecord('habit', () => panels.find(p => p.kind === 'habit')!.rows,
   () => { selected.value = 'habit' })
 const journalPanel = panels.find(p => p.kind === 'journal')!
@@ -190,7 +194,10 @@ watch(() => run.phase, (phase, prev) => {
           <li v-for="row in panel.rows" :key="row.id" class="item" tabindex="-1"
             :data-habit-id="panel.kind === 'habit' ? row.id : undefined"
             :data-journal-id="panel.kind === 'journal' ? row.id : undefined"
-            :class="{ located: panel.kind === 'habit' && located === row.id || panel.kind === 'journal' && journalId === row.id }">
+            :data-task-id="panel.kind === 'task' ? row.id : undefined"
+            :data-file-id="panel.kind === 'file' ? row.id : undefined"
+            :class="{ located: (panel.kind === 'habit' && located === row.id) || (panel.kind === 'journal' && journalId === row.id)
+              || (panel.kind === 'task' && taskId === row.id) || (panel.kind === 'file' && fileId === row.id) }">
             <div class="it-main">
               <span class="it-name" :title="row.name">{{ row.name }}</span>
               <span class="it-meta">{{ row.meta }}</span>

@@ -17,6 +17,7 @@ export const sources: Record<SearchScope, { label: string; placeholder: string; 
   ledger: { label: '账目', placeholder: '分类、商户、账户、备注、金额或 #编号', icon: 'ledger' },
   bill: { label: '账单', placeholder: '账单名称、收款方、分类、账户或备注', icon: 'ledger' },
   report: { label: '报告', placeholder: '已保存报告的标题或正文', icon: 'reports' },
+  inbox: { label: '收件箱', placeholder: '候选内容、原文、来源文件或疑问', icon: 'inbox' },
 }
 export const scopes = Object.keys(sources) as SearchScope[]
 
@@ -30,6 +31,7 @@ interface PageLink {
 }
 const aliases: Record<string, string> = {
   today: '今天', calendar: '日程 排期 周历 月历', board: '任务 待办', research: '项目',
+  inbox: '材料 待确认 候选 已忽略 已落实 原文',
   ledger: '记账 账单 收支', reports: '报告 报表 统计 本地复盘 专注用时 晨报', library: '文件 附件 文档',
   desktop: '桌面 提醒 开机启动', assistant: '主题 深色 浅色 夜间 颜色',
   configs: 'API 密钥 模型配置', mcp: 'MCP', diagnostics: '反馈 日志',
@@ -73,6 +75,7 @@ export function hitTarget(kind: SearchKind, hit: SearchHit) {
     case 'ledger': return '/ledger?entry=' + hit.id
     case 'bill': return '/ledger?bill=' + hit.id
     case 'report': return '/reports?report=' + hit.id
+    case 'inbox': return '/inbox?item=' + hit.id
   }
 }
 

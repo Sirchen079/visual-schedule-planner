@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { RouterLink } from 'vue-router'
 import { getTask, updateTask, type Task } from '../../api/tasks'
 import { getTaskEntries, type ScheduleEntry } from '../../api/schedule'
 import { useLocalClock } from '../../stores/clock'
@@ -16,12 +17,13 @@ import TaskEditForm from './TaskEditForm.vue'
 import TaskSteps from './TaskSteps.vue'
 
 const props = defineProps<{ taskId: number | null; occurrenceDate?: string | null }>()
-const emit = defineEmits<{ close: []; scheduled: [entry: ScheduleEntry] }>()
+const emit = defineEmits<{ close: []; scheduled: [entry: ScheduleEntry]; openSource: [] }>()
 const schedule = useScheduleStore()
 const tasks = useTasksStore()
 const clock = useLocalClock()
 const focus = useFocusStore()
 const focusMinutes = ref(0)
+const inboxId = ref<number | null>()
 const task = ref<Task | null>(null)
 const entries = ref<ScheduleEntry[]>([])
 const loading = ref(false)
@@ -99,6 +101,7 @@ async function load() {
   if (result.status === 'fulfilled') {
     task.value = result.value
     focusMinutes.value = result.value.focus_minutes
+    inboxId.value = result.value.inbox_id
   }
   else error.value = result.reason instanceof Error ? result.reason.message : '任务详情加载失败'
   if (plans.status === 'fulfilled') entries.value = plans.value
@@ -172,7 +175,7 @@ function close() {
           <span v-if="focusMinutes">已专注 {{ focusMinutes }} 分钟</span>
           <span v-for="tag in task.tags" :key="tag">{{ tag }}</span>
         </div>
-        <dl v-if="task.start_date || task.due_date || recurrence || task.remind_offsets.length" class="dates">
+        <dl v-if="task.start_date || task.due_date || recurrence || task.remind_offsets.length || inboxId" class="dates">
           <template v-if="task.start_date"><dt>开始</dt><dd>{{ task.start_date.slice(0,10) }}</dd></template>
           <template v-if="task.due_date"><dt>截止</dt><dd>{{ task.due_date.slice(0,10) }} {{ task.due_time }}</dd></template>
           <template v-if="recurrence"><dt>重复</dt><dd>{{ recurrence }}</dd></template>
@@ -181,6 +184,10 @@ function close() {
           </dd></template>
           <template v-else-if="task.next_task_id && !tasks.loading"><dt>下一期</dt><dd>{{ tasks.error || '已移至回收站' }}</dd></template>
           <template v-if="task.remind_offsets.length"><dt>提醒</dt><dd>{{ task.remind_offsets.map(n => n === 0 ? '截止时' : `提前 ${n} 分钟`).join('、') }}</dd></template>
+          <template v-if="inboxId">
+            <dt>来源</dt>
+            <dd><RouterLink class="source-link" :to="'/inbox?item=' + inboxId" @click="emit('openSource')">查看收件箱原文</RouterLink></dd>
+          </template>
         </dl>
         <div class="task-actions">
           <button class="action" data-initial-focus :disabled="busy" @click="clearFeedback(); mode = 'edit'">编辑任务</button>
@@ -233,6 +240,7 @@ h2 { font:600 24px/1.4 var(--serif); margin:0 0 12px; }
 .task-meta { font-size:12px; color:var(--paper-ink-3); }
 .status { padding:3px 8px; background:var(--paper-tint); border:1px solid var(--paper-line); border-radius:7px; color:var(--paper-accent-text); }
 .focus-time { font: 12px var(--mono); color:var(--paper-accent-text); }
+.source-link { color:var(--paper-accent-text); text-underline-offset:3px; }
 .dates { display:grid; grid-template-columns:44px 1fr; gap:6px; font-size:13px; margin:16px 0; }
 dt,.muted,.deadline { color:var(--paper-ink-3); }
 dd { margin:0; font-family:var(--mono); }

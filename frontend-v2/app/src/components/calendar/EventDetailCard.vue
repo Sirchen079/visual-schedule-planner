@@ -4,6 +4,7 @@
  * 日期、时间、提醒与 RRULE 通过日程接口保存。
  */
 import { computed, onUnmounted, reactive, ref, watch } from 'vue'
+import { RouterLink } from 'vue-router'
 import { useScheduleStore } from '../../stores/schedule'
 import ReminderFields from './ReminderFields.vue'
 import DetailDialog from './DetailDialog.vue'
@@ -302,6 +303,7 @@ const isRecurring = computed(
             <dt>时间</dt><dd>{{ detail.start_time || (detail.end_time ? '开始未定' : '全天') }}{{ detail.end_time ? `–${detail.end_time}` : detail.start_time ? ' · 结束未定' : '' }}</dd>
             <template v-if="detail.location"><dt>地点</dt><dd>{{ detail.location }}</dd></template>
             <template v-if="isRecurring"><dt>重复</dt><dd>{{ recurText }}</dd></template>
+            <template v-if="detail.inbox_id"><dt>来源</dt><dd><RouterLink class="source-link" :to="'/inbox?item=' + detail.inbox_id">查看收件箱原文</RouterLink></dd></template>
           </dl>
           <section v-if="detail.notes" class="event-notes"><h4>详细说明</h4><MarkdownContent :content="detail.notes" /></section>
           </template>
@@ -400,6 +402,7 @@ const isRecurring = computed(
 .event-overview { display:grid; grid-template-columns:44px 1fr; gap:10px; font-size:13px; line-height:1.7; margin:20px 0; }
 .event-overview dt { color:var(--paper-ink-3); }
 .event-overview dd { margin:0; }
+.source-link { color:var(--paper-accent-text); text-underline-offset:3px; }
 .event-notes { border-top:1px solid var(--paper-line); padding-top:18px; margin:20px 0; font-size:14px; line-height:1.8; overflow-wrap:anywhere; }
 .event-notes h4 { font-size:13px; margin:0 0 12px; }
 .event-notes :deep(pre) { overflow:auto; }

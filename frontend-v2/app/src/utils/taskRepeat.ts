@@ -6,7 +6,9 @@ export const taskPeriods = {
 }
 export type TaskPeriod = keyof typeof taskPeriods | 'custom'
 
-export function taskPeriod(task: Task): TaskPeriod {
+type Recurrence = Pick<Task, 'recur_rule' | 'recur_interval' | 'recur_rrule'>
+
+export function taskPeriod(task: Recurrence): TaskPeriod {
   if (task.recur_rrule) return 'custom'
   const { recur_rule: rule, recur_interval: interval } = task
   if (rule === 'none') return 'none'
@@ -14,7 +16,7 @@ export function taskPeriod(task: Task): TaskPeriod {
   return interval === 1 && Object.hasOwnProperty.call(taskPeriods, rule) ? rule as TaskPeriod : 'custom'
 }
 
-export function taskPeriodLabel(task: Task) {
+export function taskPeriodLabel(task: Recurrence) {
   const selected = taskPeriod(task)
   if (selected === 'none') return ''
   if (selected !== 'custom') return taskPeriods[selected]

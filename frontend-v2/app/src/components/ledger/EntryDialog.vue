@@ -74,7 +74,7 @@ function save() {
       <label>商户或对方<input v-model="draft.payee" maxlength="200" placeholder="选填"></label>
       <label class="full">备注<textarea v-model="draft.notes" rows="2" maxlength="10000" placeholder="选填"></textarea></label>
       <p v-if="draft.source_file_id || draft.source_excerpt" class="full ledger-note">
-        凭据 #{{ draft.source_file_id ?? '已移除' }} · {{ draft.source_excerpt }}
+        {{ draft.source_file_id ? '凭据 #' + draft.source_file_id : '原文摘录' }}<template v-if="draft.source_excerpt"> · {{ draft.source_excerpt }}</template>
       </p>
     </form>
     <template #actions>

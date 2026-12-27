@@ -75,7 +75,7 @@ onUnmounted(deregister)
     </button>
     <button class="rec-btn" type="button" aria-haspopup="dialog" title="查看、补记或修改计时记录" @click="showHistory('list')">记录</button>
     <FocusHistory v-if="logsOpen" :add="logsOpen === 'add'" @close="logsOpen = undefined" />
-    <TaskDetailCard v-if="taskId" :task-id="taskId" @close="taskId = undefined" />
+    <TaskDetailCard v-if="taskId" :task-id="taskId" @close="taskId = undefined" @open-source="taskId = undefined" />
   </div>
 </template>
 
@@ -100,4 +100,14 @@ button.subject:hover { text-decoration-color:currentColor; }
 #focus-start,.failure { position:absolute; bottom:calc(100% + 10px); right:0; width:min(364px,calc(100vw - 32px)); max-height:calc(100dvh - 100px); overflow:auto; overscroll-behavior:contain; padding:16px; border:1px solid var(--line-2); border-radius:12px; background:var(--bg-raise); box-shadow:var(--shadow-panel); }
 .failure { justify-content:space-between; overflow-wrap:anywhere; color:var(--terra-soft); padding:8px 12px; }
 @media(max-width:1080px) { .focusbar { gap:4px; } .action { padding-inline:7px; } }
+@container workspace (max-width: 550px) {
+  .focusbar { flex-wrap:wrap; justify-content:flex-end; }
+  .idle,.rec-btn { padding-inline:9px; }
+  .focusbar[data-running=true] { width:100%; }
+  .focusbar[data-running=true] .subject { flex:1; }
+  #focus-start,.failure { width:min(364px,100cqi - 20px); }
+}
+@container workspace (max-width: 300px) {
+  .idle .today { display:none; }
+}
 </style>

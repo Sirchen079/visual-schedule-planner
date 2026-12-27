@@ -544,7 +544,8 @@ watch(
 }
 @container workspace (max-width: 550px) {
   .search-launcher span { display: none; }
-  .workspace-foot .storage, .ch-note, .clock, .help-launcher span { display: none; }
-  .workspace-foot { padding-inline: 10px; gap: 6px; }
+  .workspace-foot .storage, .workspace-foot .rest-notice[data-kind="welcome"],
+  .ch-note, .clock, .help-launcher span { display: none; }
+  .workspace-foot { padding-inline: 10px; gap: 6px; flex-wrap:wrap; }
 }
 </style>

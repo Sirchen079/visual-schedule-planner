@@ -18,7 +18,7 @@ const route = useRoute()
 const router = useRouter()
 const destination = computed(() => {
   const id = Number(route.query.entry)
-  if (Number.isSafeInteger(id) && id > 0) return { query: '#' + id, deleted: false }
+  if (Number.isSafeInteger(id) && id > 0) return { query: '#' + id, deleted: route.query.trash === '1' }
   if (route.query.trash === '1') return { query: '', deleted: true }
 })
 const { filters, phrase, report, rows, total, totals, accounts, filtered, loading, changing, error, criteria,
@@ -276,8 +276,10 @@ onUnmounted(() => window.removeEventListener('focus', reload))
             <strong><MatchText :text="row.category" :term="filters.query" /><template v-if="row.payee"> · <MatchText :text="row.payee" :term="filters.query"/></template></strong>
             <p class="ledger-note"><time>{{ row.day }}</time> · <MatchText :text="row.account" :term="filters.query" /> · #{{ row.id }}</p>
             <p class="ledger-note description" v-if="row.notes"><MatchText :text="row.notes" :term="filters.query"/></p>
-            <p v-if="row.source_file_id || row.source_excerpt" class="ledger-note description">
-              凭据 #{{ row.source_file_id ?? '已移除' }} · {{ row.source_excerpt }}
+            <p v-if="row.source_file_id || row.source_excerpt || report?.inbox_ids?.[row.id]" class="ledger-note description">
+              <RouterLink v-if="report?.inbox_ids?.[row.id]" class="source-link" :to="'/inbox?item=' + report.inbox_ids[row.id]">查看收件箱原文</RouterLink>
+              <template v-else>{{ row.source_file_id ? '凭据 #' + row.source_file_id : '原文摘录' }}</template>
+              <template v-if="row.source_excerpt"> · {{ row.source_excerpt }}</template>
             </p>
           </div>
           <div class="entry-actions">
@@ -406,6 +408,7 @@ small { color: var(--ink-3); font: 12px var(--mono); }
 .entry-info { min-width: 0; overflow-wrap: anywhere; }
 .entry-info > strong { font-size: 14px; line-height: 1.5; }
 .entry-info p { margin-top: 4px; }
+.source-link { color:var(--amber-soft); text-underline-offset:3px; }
 time { font-family: var(--mono); }
 .entry-info .description { color: var(--ink-2); white-space: pre-wrap; max-height: 120px; overflow: auto; }
 .entry-actions { text-align: right; flex-shrink: 0; }

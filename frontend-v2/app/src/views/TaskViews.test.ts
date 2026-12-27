@@ -44,7 +44,7 @@ let pinia: ReturnType<typeof createPinia>
 async function mount(view: Component, path = '/') {
   const router = createRouter({ history: createMemoryHistory(), routes: [
     { path: '/', component: view }, { path: '/library', component: view },
-    ...['/habits', '/goals', '/board', '/ledger', '/journal', '/trash'].map(path => ({ path, component: view })),
+    ...['/habits', '/goals', '/board', '/ledger', '/journal', '/trash', '/inbox'].map(path => ({ path, component: view })),
   ] })
   await router.push(path)
   await router.isReady()
@@ -146,8 +146,12 @@ describe('从本机搜索进入资料库', () => {
 
 describe('收件箱的日程提醒', () => {
   it('自定义分钟与全天时刻随候选保存，仍需用户确认才落实', async () => {
-    vi.spyOn(inbox, 'listInbox').mockResolvedValue({ items:[], total:0 })
-    const capture = vi.spyOn(inbox, 'captureInbox').mockResolvedValue([])
+    vi.spyOn(inbox, 'listInbox').mockResolvedValue({ items:[], total:0, counts:{ pending:0, applied:0, rejected:0 } })
+    const capture = vi.spyOn(inbox, 'captureInbox').mockResolvedValue([{
+      id: 1, version: 1, status:'pending', item_key:'manual', source_file_id:null, source_state:null, source_name:'文字输入',
+      proposal:{ kind:'event', data:{ title:'系统维护', date:tomorrow } }, source_excerpt:'周五系统维护，提前一小时十五分钟通知',
+      uncertainty:'', target_id:null, target_day:null, target_state:null, target_title:null, created_at:tomorrow, updated_at:tomorrow,
+    }])
     const apply = vi.spyOn(inbox, 'applyInbox')
     await mount(InboxView)
     await click('＋ 手动整理')

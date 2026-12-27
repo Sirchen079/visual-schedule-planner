@@ -777,4 +777,26 @@ button.np-next:hover .nx-title { color: var(--amber-soft); }
   color: var(--ink-3);
   line-height: 1.8;
 }
+
+@container workspace (max-width: 559px) {
+  .today-view { flex-direction: column; overflow-y: auto; }
+  .tv-side, .tv-main { flex: none; width: 100%; overflow: visible; }
+  .tv-side { border-right: 0; padding: 12px 14px 0; gap: 10px; }
+  .now-panel {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    column-gap: 10px;
+    padding: 12px;
+  }
+  .np-kicker { display: none; }
+  .np-clock { font-size: 32px; }
+  .np-date { text-align: right; margin-top: 0; }
+  .np-next, .deadline-alert { grid-column: 1 / -1; margin-top: 8px; padding-top: 8px; }
+  .st-row { flex-flow: row wrap; justify-content: center; gap: 4px; padding: 8px 2px; }
+  .st-num { font-size: 18px; }
+  .tv-free { padding: 10px 12px; }
+  .tv-main { padding: 14px 14px 20px; }
+  .tv-axis { flex: none; height: max(480px, 75dvh); }
+}
 </style>

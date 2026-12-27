@@ -7,6 +7,7 @@ import { getFocusFormControl } from '../../composables/hotkeyPorts'
 import { useJournalStore } from '../../stores/journal'
 import { useHelpStore } from '../../stores/help'
 import { useReportsStore } from '../../stores/reports'
+import { useInboxStore } from '../../stores/inbox'
 import { hitTarget, matchingLinks, pageLinks, resultSections, scopes, sources, type SearchOption } from '../../utils/searchTargets'
 import AppIcon from '../AppIcon.vue'
 import MatchText from '../MatchText.vue'
@@ -99,6 +100,9 @@ async function choose(row: SearchOption) {
     return
   }
   if (row.type === 'record' && row.kind === 'journal') journal.historyQuery = term.value
+  if (row.type === 'record' && row.kind === 'inbox') {
+    useInboxStore().incoming = { id: Number(row.hit.id), term: term.value }
+  }
   if (row.type === 'record' && row.kind === 'report') {
     useReportsStore().incoming = { id: Number(row.hit.id), term: term.value }
   }
@@ -219,7 +223,7 @@ function handleKey(event: KeyboardEvent) {
 
 <style scoped>
 .quick-search {
-  width: min(632px, 100vw - 32px);
+  width: min(688px, 100vw - 32px);
   max-width: none;
   max-height: none;
   margin: min(11vh, 96px) auto auto;
@@ -248,7 +252,7 @@ button:focus-visible { outline: 2px solid var(--amber); outline-offset: 1px; }
 .exit, kbd { color: var(--ink-3); }
 .exit { padding: 3px 8px; border: 1px solid var(--line-2); }
 .scopes { flex: none; flex-wrap: wrap; gap: 4px; padding: 0 14px 12px; border-bottom: 1px solid var(--line); }
-.scopes button { flex: 1 0 44px; min-height: 32px; padding: 4px 6px; font-size: 13px; color: var(--ink-2); }
+.scopes button { flex: 1 0 44px; min-height: 32px; padding: 4px 6px; font-size: 13px; color: var(--ink-2); white-space:nowrap; }
 .scopes button:hover, .clear:hover, .exit:hover, .more:hover { background: var(--ink-wash); }
 .scopes button[aria-pressed="true"] { color: var(--amber-soft); font-weight: 600; background: var(--amber-wash-strong); }
 .scroll { min-height: 0; padding: 0 10px 10px; overflow: auto; overscroll-behavior: contain; scroll-padding-block: 8px; }
@@ -274,9 +278,12 @@ footer button:hover, .message button:hover { color: var(--amber-soft); text-deco
 .keys { gap: 6px; }
 .keys kbd { font-size: 11.5px; color: var(--ink-2); }
 .keys kbd + kbd { margin-left: 6px; }
+@media (max-width: 700px) {
+  .scopes { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); }
+}
 @media (max-width: 550px) {
   .keys { display: none; }
-  .scopes { display: grid; grid-template-columns: repeat(6, minmax(0,1fr)); }
+  .scopes { grid-template-columns:repeat(5,minmax(0,1fr)); }
   .scopes button { padding-inline: 2px; }
   .option { gap: 8px; }
   .meta { max-width: 100px; overflow-wrap: anywhere; text-align: right; }

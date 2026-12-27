@@ -3,7 +3,7 @@ import { useRoute } from 'vue-router'
 
 /** 从本机搜索进入列表时只定位一次，刷新进度时不抢回输入焦点。 */
 export function useLocatedRecord<T extends { id: number }>(
-  key: 'habit' | 'goal' | 'journal', rows: () => T[] | null, reveal?: (item: T) => void,
+  key: 'habit' | 'goal' | 'journal' | 'task' | 'file', rows: () => T[] | null, reveal?: (item: T) => void,
 ) {
   const route = useRoute()
   const requested = computed(() => Number(route.query[key]) || 0)
