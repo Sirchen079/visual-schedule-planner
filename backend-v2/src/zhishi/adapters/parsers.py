@@ -25,6 +25,7 @@ from zhishi.adapters.markdown_convert import (
 )
 
 PARSER_VERSION = 3
+TABLE_VERSION = 4  # Refresh older 1000 x 30 previews without re-parsing other documents.
 MAX_CHARS = 30_000
 MAX_TABLES, MAX_ROWS = 20, 60
 MAX_DOCUMENT_CHARS, MAX_PAGES, MAX_DOCUMENT_ROWS = 2_000_000, 500, 50_000
@@ -32,6 +33,10 @@ BLOCK_CHARS = 2000
 SCAN_PAGE_MIN_CHARS = 40   # 少于此字符且页面有图像内容 → 扫描页
 IMAGE_EXTS = {'.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp'}
 MARKDOWN_EXTS = {'.docx', '.pptx', '.xlsx', '.csv'}
+
+
+def parser_version(kind: str) -> int:
+    return TABLE_VERSION if kind in ('xlsx', 'csv') else PARSER_VERSION
 
 
 @dataclass
@@ -63,7 +68,7 @@ def doc_from_markdown(kind: str, markdown: str, warnings: list[str] | None = Non
     """从现成 Markdown（含 OCR 拼回的整篇）重建 ParsedDoc——OCR 任务补齐扫描页后
     用它重建 blocks 并回填缓存，不再碰原文件。"""
     doc = ParsedDoc(kind=kind, markdown=markdown[:MAX_DOCUMENT_CHARS],
-                    warnings=list(warnings or []))
+                    parser_version=parser_version(kind), partial=bool(warnings), warnings=list(warnings or []))
     doc.text = markdown[:MAX_CHARS]
     doc.tables = extract_pipe_tables(markdown, MAX_TABLES, MAX_ROWS)
     feed_markdown_blocks(markdown, Blocks(doc))
@@ -79,7 +84,34 @@ class Blocks:
         if message not in self.doc.warnings:
             self.doc.warnings.append(message)
 
-    def add(self, location: str, text: str):
+    def table(self, location: str, text: str):
+        """Keep spreadsheet rows intact and label long blocks with source row numbers."""
+        if len(text) <= BLOCK_CHARS:
+            self.add(location, text, first_row=1)
+            return
+        rows = text.split('\n')
+        # Row 1 is followed by the generated Markdown separator, which has no source row.
+        rows[0:2] = ['\n'.join(rows[:2]) if rows[0].strip('| ') else '']
+
+        def emit(first: int, end: int):
+            while first < end and not rows[first].strip('| '):
+                first += 1
+            while end > first and not rows[end-1].strip('| '):
+                end -= 1
+            if first == end:
+                return
+            span = str(end) if first + 1 == end else f'{first+1}–{end}'
+            self.add(f'{location} · 第 {span} 行', '\n'.join(rows[first:end]), first_row=first+1)
+
+        first = length = 0
+        for i, line in enumerate(rows):
+            if i > first and length + len(line) > BLOCK_CHARS:
+                emit(first, i)
+                first, length = i, 0
+            length += len(line) + 1
+        emit(first, len(rows))
+
+    def add(self, location: str, text: str, *, first_row: int | None = None):
         text = text.strip()
         available = MAX_DOCUMENT_CHARS - self.characters
         if len(text) > available:
@@ -90,6 +122,8 @@ class Blocks:
             end = min(start + BLOCK_CHARS, len(text))
             label = location if len(text) <= BLOCK_CHARS else f'{location} · 字符 {start+1}–{end}'
             self.doc.blocks.append({'location':label, 'text':text[start:end], 'overlap':120 if start else 0})
+            if first_row and len(text) <= BLOCK_CHARS:
+                self.doc.blocks[-1]['first_row'] = first_row
             if end == len(text):
                 break
             start = end - 120
@@ -123,11 +157,11 @@ def parse_file(path: Path) -> ParsedDoc:
         markdown, warnings = pptx_markdown(path)
         return _from_markdown('pptx', markdown, warnings)
     if ext == '.xlsx':
-        markdown, warnings = xlsx_markdown(path)
+        markdown, warnings = xlsx_markdown(path, MAX_DOCUMENT_ROWS, MAX_DOCUMENT_CHARS)
         return _from_markdown('xlsx', markdown, warnings)
     if ext == '.csv':
-        markdown, _ = csv_markdown(path)
-        return _from_markdown('csv', markdown, [])
+        markdown, warnings = csv_markdown(path, MAX_DOCUMENT_ROWS, MAX_DOCUMENT_CHARS)
+        return _from_markdown('csv', markdown, warnings)
     if ext == '.pdf':
         return _parse_pdf(path)
     return ParsedDoc(kind='unsupported')

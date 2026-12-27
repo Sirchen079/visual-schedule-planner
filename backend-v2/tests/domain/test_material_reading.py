@@ -36,6 +36,27 @@ def test_old_truncated_cache_is_rebuilt_and_tail_is_searchable_after_restart(db,
         assert reading.read(restarted, file.id, root, part=hit['part'])['document']['revision'] == hit['revision']
 
 
+def test_upgrade_reindexes_an_already_indexed_truncated_table_only_once(db, tmp_path):
+    from zhishi.adapters.parsers import ParsedDoc
+    root = tmp_path / 'attachments'
+    file = upload(db, root, '科目,费用\n' + '服务,2\n'*1000 + '旧版本未收录的末行,9', '历史.csv')
+    old = ParsedDoc(kind='csv', text='科目,费用', parser_version=3)
+    file.parse_status = 'parsed'
+    file.extracted_text = old.to_json()
+    db.commit()
+    rev = reading.index_document(db, file.id, old).revision
+    db.commit()
+    first = reading.find_documents(db, '未收录的末行', root)
+    assert first['hits'][0]['revision'] != rev
+    assert '未收录的末行' in first['hits'][0]['excerpt']
+    last = reading.read(db, file.id, root, part=first['hits'][0]['parts'][0])['parts'][0]
+    assert last['first_row'] + len(last['text'].splitlines()) - 1 == 1002
+    assert '1002 行' in last['citation']
+    assert last['text'].startswith('| ') and last['text'].endswith(' |')
+    assert reading.find_documents(db, '未收录的末行', root) == first
+    assert json.loads(file.extracted_text)['parser_version'] == 4
+
+
 def test_concurrent_indexing_pagination_and_deleted_file_scope(db, tmp_path):
     root = tmp_path/'attachments'
     file = upload(db, root, 'abcdefghijklmn '*2000)

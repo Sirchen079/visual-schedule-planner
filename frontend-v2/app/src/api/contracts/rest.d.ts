@@ -6068,6 +6068,8 @@ export interface components {
             citation: string;
             /** Target Path */
             target_path: string;
+            /** First Row */
+            first_row?: number | null;
         };
         /** MaterialRead */
         MaterialRead: {

@@ -28,6 +28,22 @@ def page(c, **kwargs):
     return c.post('/api/files/search', json=kwargs).raise_for_status().json()
 
 
+def test_table_results_preview_the_matching_row_with_the_original_coordinate(client):
+    c = client
+    add(c, '旧账.csv', '事项,金额\n' + '差旅,15\n' * 999 + '会议,233.72')
+    add(c, '导出.csv', '说明,序号\n' + ',' * 30 + '收|入')
+    hit, = find(c, '233.72')['hits']
+    assert hit['location'].endswith(' · B1001')
+    assert hit['excerpt'] == '会议 · 233.72'
+    hit, = find(c, '收|入')['hits']
+    assert hit['location'].endswith(' · AE2')
+    assert hit['excerpt'] == '收|入'
+    assert len(find(c, '|')['hits']) == 1  # Never match generated separators.
+    assert not find(c, '入1')['hits']
+    add(c, '日志.txt', '收|入')
+    assert len(find(c, '收|入')['hits']) == 2
+
+
 def test_file_cursor_and_agent_hit_pages(client):
     c = client
     ids = [add(c, f'资料 {i}.txt')['id'] for i in range(32)]

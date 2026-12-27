@@ -23,6 +23,7 @@ class MaterialPart(BaseModel):
     text: str
     citation: str
     target_path: str
+    first_row: int | None = None
 
 
 class MaterialRead(BaseModel):

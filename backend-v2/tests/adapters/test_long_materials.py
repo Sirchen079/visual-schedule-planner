@@ -30,6 +30,96 @@ def test_csv_and_xlsx_tail_rows_and_later_sheets_are_preserved(tmp_path):
     assert any('第21张表' in b['text'] and '资料21' in b['location'] for b in doc.blocks)
 
 
+def test_chinese_csv_and_cells_beyond_legacy_preview_limits(tmp_path):
+    from openpyxl import Workbook
+    csv = tmp_path / 'export.csv'
+    csv.write_text('科目,费用\n' + '服务,2\n' * 999 + ',' * 30 + '末行凭据', encoding='gb18030')
+    workbook = Workbook()
+    workbook.active.cell(row=1001, column=31, value='末行凭据')
+    xlsx = tmp_path / 'workbook.xlsx'
+    workbook.save(xlsx)
+    for path in (csv, xlsx):
+        doc = parsers.parse_file(path)
+        assert not doc.partial and not doc.warnings
+        assert '末行凭据' in doc.blocks[-1]['text']
+        assert '�' not in doc.markdown
+    assert len(doc.blocks) == 1
+    assert doc.blocks[0]['location'].endswith('第 1001 行')
+    assert doc.blocks[0]['first_row'] == 1001
+
+
+def test_sheet_formatting_does_not_expand_blank_ranges_or_hide_later_sheets(tmp_path):
+    from openpyxl import Workbook
+    from openpyxl.styles import PatternFill
+
+    from zhishi.adapters.markdown_convert import _sheet_rows
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet['B2'] = '标题'
+    sheet.merge_cells('B2:C3')
+    sheet['B6'] = 0
+    sheet['C6'] = False
+    sheet.cell(row=50001, column=350).fill = PatternFill('solid', fgColor='FFFF00')
+    workbook.create_sheet('下一表')['A1'] = '后续凭据'
+    before = len(sheet._cells)
+    assert list(_sheet_rows(sheet)) == [
+        [], [None, '标题', '标题'], [None, '标题', '标题'], [], [], [None, 0, False],
+    ]
+    assert len(sheet._cells) == before
+    file = tmp_path / 'format.xlsx'
+    workbook.save(file)
+    doc = parsers.parse_file(file)
+    assert not doc.partial and '后续凭据' in doc.markdown
+    assert doc.markdown.count('标题') == 4
+
+
+def test_delimiters_and_quoted_line_breaks_do_not_shift_spreadsheet_rows(tmp_path):
+    csv = tmp_path / 'literal.csv'
+    csv.write_bytes(b'header,amount\r\n"left|right",3.5\r\n"a\rb",2\r\n')
+    doc = parsers.parse_file(csv)
+    assert doc.tables[0] == [['header', 'amount'], ['left|right', '3.5'], ['a b', '2']]
+    assert doc.blocks[0]['first_row'] == 1
+
+
+def test_row_and_character_boundaries_only_warn_if_data_was_omitted(tmp_path, monkeypatch):
+    csv = tmp_path / 'limits.csv'
+    csv.write_text('项目,金额\n' + '交易,1\n' * 999, encoding='utf8')
+    monkeypatch.setattr(parsers, 'MAX_DOCUMENT_ROWS', 1000)
+    doc = parsers.parse_file(csv)
+    assert not doc.partial and '超过' not in doc.markdown
+    with csv.open('a', encoding='utf8') as out:
+        out.write('最后一行,42\n')
+    short = parsers.parse_file(csv)
+    assert short.partial and '1000 行' in short.warnings[0]
+    assert '最后一行' not in short.markdown
+    csv.write_text('项目,金额\n宽,2,列,加宽\n', encoding='utf8')
+    full = parsers.parse_file(csv)
+    monkeypatch.setattr(parsers, 'MAX_DOCUMENT_CHARS', len(full.markdown))
+    same = parsers.parse_file(csv)
+    assert same.markdown == full.markdown and not same.warnings
+    monkeypatch.setattr(parsers, 'MAX_DOCUMENT_CHARS', len(full.markdown) - 1)
+    partial = parsers.parse_file(csv)
+    assert partial.partial and '容量上限' in partial.warnings[0]
+    assert '加宽' not in partial.markdown
+
+
+def test_workbook_limits_account_for_sheet_names_and_table_rules(tmp_path, monkeypatch):
+    from openpyxl import Workbook
+    workbook = Workbook()
+    workbook.active.append(['一', '二'])
+    workbook.create_sheet('新表').append(['三', '四'])
+    xlsx = tmp_path / 'limits.xlsx'
+    workbook.save(xlsx)
+    full = parsers.parse_file(xlsx)
+    monkeypatch.setattr(parsers, 'MAX_DOCUMENT_CHARS', len(full.markdown))
+    assert parsers.parse_file(xlsx).markdown == full.markdown
+    monkeypatch.setattr(parsers, 'MAX_DOCUMENT_CHARS', len(full.markdown) - 1)
+    short = parsers.parse_file(xlsx)
+    assert short.partial and '新表' in short.warnings[0]
+    assert '四' not in short.markdown and '二' in short.markdown
+
+
 def test_docx_preserves_text_table_order_and_late_paragraphs(tmp_path):
     from docx import Document
     source = Document()

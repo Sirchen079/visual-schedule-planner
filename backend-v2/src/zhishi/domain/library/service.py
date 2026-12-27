@@ -315,7 +315,7 @@ def _parse_error(path: Path, exc: Exception) -> str:
 def ensure_parsed(db: Session, file: LibraryFile, *, storage_root: Path,
                   allow_ocr: bool = True) -> ParsedDoc:
     """资料库阅读和检索只建本机索引。对话附件和主动识别允许调度已配置的 OCR。"""
-    from zhishi.adapters.parsers import PARSER_VERSION, ParsedDoc, parse_file
+    from zhishi.adapters.parsers import ParsedDoc, parse_file, parser_version
     path = (storage_root.parent / file.storage_path).resolve() if file.resource_type == 'file' else None
     if path is not None and not path.is_relative_to(storage_root.resolve()):
         raise ValueError('附件路径不在资料目录内')
@@ -325,7 +325,7 @@ def ensure_parsed(db: Session, file: LibraryFile, *, storage_root: Path,
         db.commit()
     if file.parse_status in ("parsed", "needs_vision") and file.extracted_text:
         data = json.loads(file.extracted_text)
-        if data.get('parser_version') == PARSER_VERSION or file.parse_status == 'needs_vision':
+        if data.get('parser_version') == parser_version(data.get('kind', '')) or file.parse_status == 'needs_vision':
             doc = ParsedDoc(**data)
             if allow_ocr and doc.ocr_pages and file.md_status in ('waiting', 'pending'):
                 start_ocr(db, file, storage_root)
@@ -333,7 +333,7 @@ def ensure_parsed(db: Session, file: LibraryFile, *, storage_root: Path,
         if path is None or not path.is_file():
             data.update(partial=True, warnings=['旧缓存可能只包含开头摘要，不能当作完整原文。'])
             return ParsedDoc(**data)
-        # Old local caches had irreversible 5-page/30k limits: rebuild lazily from the original.
+        # Rebuild truncated legacy previews lazily from the local original.
     if path is None:
         raise ValueError('该链接尚无正文缓存；请先获取网页正文或上传原文件。')
     try:

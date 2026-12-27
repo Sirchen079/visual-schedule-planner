@@ -86,10 +86,36 @@ def pptx_markdown(path: Path, max_slides: int = 200) -> tuple[str, list[str]]:
     return '\n\n'.join(sections), warnings
 
 
-def xlsx_markdown(path: Path, max_sheets: int = 30, max_rows: int = 1000,
-                  max_cols: int = 30) -> tuple[str, list[str]]:
-    """xlsx → Markdown：每张工作表一节一张管道表。合并单元格用左上值填充；
-    超出上限截断并提示。size 防线由调用方负责（read_only 无法读合并信息）。"""
+def _sheet_table(rows, *, title: str, max_rows: int, max_chars: int) -> tuple[str, list[str], bool]:
+    """Bound the Markdown by actual row widths, including the delimiter and empty cells."""
+    rendered = []
+    width = size = 0
+    warnings = []
+    full = False
+    for row in rows:
+        if len(rendered) == max_rows:
+            warnings.append(f'{title}超过 {max_rows} 行，后续行未转换。')
+            break
+        cells = [str(c).replace('\r', ' ').replace('\n', ' ').replace('|', '\\|').strip() if c is not None else '' for c in row]
+        while cells and not cells[-1]:
+            cells.pop()
+        new_width = max(width, len(cells), 1)
+        # Each row is "| " + " | ".join(cells) + " |\n", the header rule is "|" + " --- |" * width.
+        new_size = (size + 2 + 3 * new_width + sum(map(len, cells))
+                    + (3 * len(rendered) + 6) * (new_width - width))
+        if new_size + 1 > max_chars:
+            full = True
+            warnings.append(f'{title}达到正文容量上限，已转换 {len(rendered)} 行。')
+            break
+        rendered.append(cells)
+        width, size = new_width, new_size
+    while rendered and not rendered[-1]:
+        rendered.pop()
+    return _format_table(rendered, width), warnings, full
+
+
+def xlsx_markdown(path: Path, max_rows: int, max_chars: int, max_sheets: int = 30) -> tuple[str, list[str]]:
+    """Keep merged values and stop expanding sheets once the document budget is used."""
     from openpyxl import load_workbook
 
     warnings: list[str] = []
@@ -100,60 +126,62 @@ def xlsx_markdown(path: Path, max_sheets: int = 30, max_rows: int = 1000,
             if index > max_sheets:
                 warnings.append(f'工作表超过 {max_sheets} 张，后续未转换。')
                 break
-            rows = _sheet_rows(sheet, max_rows, max_cols, warnings)
-            if not rows:
-                continue
-            body = f'## 工作表「{sheet.title}」\n\n' + _pipe_table(rows)
-            if sheet.max_row and sheet.max_row > max_rows:
-                body += f'\n\n（共 {sheet.max_row} 行，仅展示前 {max_rows} 行）'
-            sections.append(body)
+            title = f'工作表「{sheet.title}」'
+            header = f'## {title}\n\n'
+            budget = max_chars - len(header) - (2 if sections else 0)
+            table, notices, full = _sheet_table(_sheet_rows(sheet), title=title, max_rows=max_rows, max_chars=budget)
+            warnings.extend(notices)
+            if table:
+                sections.append(header + table)
+                max_chars = budget - len(table)
+            if full:
+                if index < len(source.worksheets):
+                    warnings.append('后续工作表未转换。')
+                break
     finally:
         source.close()
     return '\n\n'.join(sections), warnings
 
 
-def _sheet_rows(sheet, max_rows: int, max_cols: int, warnings: list[str]) -> list[list[str]]:
-    values = [list(row) for row in sheet.iter_rows(values_only=True, max_row=max_rows, max_col=max_cols)]
-    if not values:
-        return []
-    for rng in getattr(sheet, 'merged_cells', None) and sheet.merged_cells.ranges or []:
-        top_left = values[rng.min_row - 1][rng.min_col - 1] if (
-            rng.min_row <= len(values) and rng.min_col <= len(values[0] or ())) else None
-        for r in range(rng.min_row, min(rng.max_row, len(values)) + 1):
-            row = values[r - 1]
-            for c in range(rng.min_col, min(rng.max_col, len(row)) + 1):
-                if not (r == rng.min_row and c == rng.min_col):
-                    row[c - 1] = top_left
-    # 去掉整行/整列为空的尾巴（扫描式大表的常见噪声）
-    width = max((len([v for v in row if v not in (None, '')]) and
-                 max(i + 1 for i, v in enumerate(row) if v not in (None, ''))
-                 for row in values), default=0)
-    values = [list(row[:width]) for row in values]
-    while values and not any(v not in (None, '') for v in values[-1]):
-        values.pop()
-    return [['' if v is None else str(v) for v in row] for row in values]
+def _sheet_rows(sheet):
+    # openpyxl's iter_rows creates Cell objects all the way to the last styled cell,
+    # even with values_only=True. Use the loaded worksheet's sparse map directly.
+    rows = {}
+    for (r, c), cell in sheet._cells.items():
+        if cell.value is not None:
+            rows.setdefault(r, {})[c] = cell.value
+    for area in sheet.merged_cells.ranges:
+        value = rows.get(area.min_row, {}).get(area.min_col)
+        if value is not None:
+            for r, c in area.cells:
+                rows.setdefault(r, {})[c] = value
+    for r in range(1, max(rows, default=0) + 1):
+        row = rows.get(r, {})
+        yield [row.get(c) for c in range(1, max(row, default=0) + 1)]
 
 
-def csv_markdown(path: Path, max_rows: int = 1000, max_cols: int = 30) -> tuple[str, list[str]]:
-    rows: list[list[str]] = []
-    with path.open(encoding='utf-8-sig', errors='replace', newline='') as source:
-        for row in csv.reader(source):
-            rows.append([str(c) for c in row[:max_cols]])
-            if len(rows) >= max_rows:
-                rows.append(['…', f'（超过 {max_rows} 行，后续未转换）'])
-                break
-    return (_pipe_table(rows) if rows else ''), []
+def csv_markdown(path: Path, max_rows: int, max_chars: int) -> tuple[str, list[str]]:
+    def read(encoding):
+        with path.open(encoding=encoding, newline='') as source:
+            table, notices, _ = _sheet_table(csv.reader(source), title='CSV ', max_rows=max_rows, max_chars=max_chars)
+            return table, notices
+
+    try:
+        return read('utf-8-sig')
+    except UnicodeDecodeError:
+        return read('gb18030')
 
 
 def _pipe_table(rows: list[list[str]]) -> str:
-    if not rows:
-        return ''
     cells = [[str(c).replace('\n', ' ').replace('|', '\\|').strip() for c in row] for row in rows]
-    width = max(len(r) for r in cells)
-    cells = [r + [''] * (width - len(r)) for r in cells]
-    head, body = cells[0], cells[1:]
-    out = ['| ' + ' | '.join(head) + ' |', '|' + '|'.join([' --- '] * width) + '|']
-    out += ['| ' + ' | '.join(r) + ' |' for r in body]
+    return _format_table(cells, max(map(len, cells), default=0))
+
+
+def _format_table(cells: list[list[str]], width: int) -> str:
+    if not cells:
+        return ''
+    out = ['| ' + ' | '.join(row + [''] * (width - len(row))) + ' |' for row in cells]
+    out.insert(1, '|' + ' --- |' * width)
     return '\n'.join(out)
 
 
@@ -200,8 +228,27 @@ def split_sections(markdown: str, *, paged: bool = False) -> list[tuple[str, str
 def feed_markdown_blocks(markdown: str, builder) -> None:
     """md 分节灌入 parsers.Blocks（容量/重叠分块由 builder 统一管）。"""
     for label, body in split_sections(markdown, paged=builder.doc.kind == 'pdf'):
-        if body:
+        if body and builder.doc.kind in ('csv', 'xlsx'):
+            builder.table(label, body)
+        elif body:
             builder.add(label, body)
+
+
+def sheet_rows(content: str, start: int):
+    """Decode one spreadsheet block, preserving source row and column positions."""
+    number = start
+    for i, line in enumerate(content.split('\n')):
+        if start == 1 and i == 1:
+            continue
+        yield number, [cell.replace('\\|', '|') for cell in line[2:-2].split(' | ')]
+        number += 1
+
+
+def sheet_text(content: str, first_row: int | None) -> str:
+    """Literal punctuation in spreadsheet cells, excluding generated Markdown rules."""
+    if not first_row:
+        return content
+    return '\n'.join(cell for _, row in sheet_rows(content, first_row) for cell in row)
 
 
 def extract_pipe_tables(markdown: str, max_tables: int, max_rows: int) -> list[list[list[str]]]:
@@ -211,8 +258,10 @@ def extract_pipe_tables(markdown: str, max_tables: int, max_rows: int) -> list[l
     for line in markdown.splitlines():
         stripped = line.strip()
         if stripped.startswith('|') and stripped.endswith('|'):
-            cells = [c.strip() for c in stripped.strip('|').split('|')]
-            if all(re.fullmatch(r':?-{3,}:?', c) for c in cells if c):
+            if len(current) >= max_rows:
+                continue
+            cells = [c.strip().replace('\\|', '|') for c in re.split(r'(?<!\\)\|', stripped[1:-1])]
+            if all(re.fullmatch(r':?-{3,}:?', c) for c in cells):
                 continue
             current.append(cells)
         elif current:

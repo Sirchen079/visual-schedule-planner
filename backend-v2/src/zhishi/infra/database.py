@@ -6,6 +6,7 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
+from zhishi.adapters.markdown_convert import sheet_text
 from zhishi.domain.models import Base
 from zhishi.infra.search_text import matches_formatted, material_score, question_text
 
@@ -21,6 +22,7 @@ def make_engine(db_path: Path) -> Engine:
         dbapi_conn.create_function("matches_formatted", 2, matches_formatted, deterministic=True)
         dbapi_conn.create_function("question_text", 3, question_text, deterministic=True)
         dbapi_conn.create_function("material_score", -1, material_score, deterministic=True)
+        dbapi_conn.create_function("sheet_text", 2, sheet_text, deterministic=True)
         cur = dbapi_conn.cursor()
         cur.execute("PRAGMA journal_mode=WAL")
         cur.execute("PRAGMA foreign_keys=ON")

@@ -6,11 +6,12 @@ import json
 import re
 from pathlib import Path
 
-from sqlalchemy import delete, func, or_, select, tuple_, update
+from sqlalchemy import String, cast, delete, func, literal, or_, select, tuple_, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 
-from zhishi.adapters.parsers import PARSER_VERSION
+from zhishi.adapters.markdown_convert import sheet_rows
+from zhishi.adapters.parsers import parser_version
 from zhishi.domain.library import service
 from zhishi.domain.library.media import detect_media
 from zhishi.domain.models import LibraryFile, MaterialChunk, MaterialIndex, ResearchSource
@@ -29,12 +30,16 @@ def _info(index: MaterialIndex, name: str) -> dict:
     meta = json.loads(index.metadata_json)
     meta.pop('parser_version', None)
     meta.pop('reading_part', None)
+    meta.pop('table_starts', None)
     return {'file_id':index.file_id, 'name':name, 'revision':index.revision, **meta}
 
 
 def _current(index: MaterialIndex | None) -> bool:
     # A changed parse invalidates both tables in the same SQLite transaction.
-    return bool(index and json.loads(index.metadata_json).get('parser_version') == PARSER_VERSION)
+    if not index:
+        return False
+    meta = json.loads(index.metadata_json)
+    return meta.get('parser_version') == parser_version(meta.get('kind', ''))
 
 
 def _unreadable(file) -> str:
@@ -89,6 +94,8 @@ def index_document(db: Session, file_id: int, doc) -> MaterialIndex:
     meta = {'parser_version':doc.parser_version, 'kind':doc.kind, 'total_parts':len(blocks), 'indexed_chars':sum(len(b['text'])-b.get('overlap',0) for b in blocks),
             'partial':doc.partial, 'warnings':doc.warnings[:20] +
                 ([f'另有 {len(doc.warnings)-20} 条解析提示，部分原文未取得。'] if len(doc.warnings)>20 else [])}
+    if doc.kind in ('csv', 'xlsx'):
+        meta['table_starts'] = {str(i): b['first_row'] for i, b in enumerate(blocks, 1) if 'first_row' in b}
     # Acquiring the SQLite write lock before replacing a generation makes concurrent indexing atomic.
     db.execute(insert(MaterialIndex).values(file_id=file_id, revision='', metadata_json='{}')
         .on_conflict_do_nothing(index_elements=['file_id']))
@@ -116,10 +123,13 @@ def summary(db: Session, file_id: int) -> dict | None:
     return _info(index, file.original_name)
 
 
-def part_read(row: MaterialChunk, revision: str, name: str) -> dict:
-    return {'part':row.part, 'location':row.location, 'text':row.content,
+def part_read(row: MaterialChunk, revision: str, name: str, *, first_row: int | None = None) -> dict:
+    data = {'part':row.part, 'location':row.location, 'text':row.content,
             'citation':f'{name} · {row.location} · 片段 {row.part}',
             'target_path':f'/library?file={row.file_id}&part={row.part}&revision={revision}'}
+    if first_row:
+        data['first_row'] = first_row
+    return data
 
 
 def save_position(db: Session, file_id: int, *, revision: str, part: int):
@@ -152,8 +162,11 @@ def read(db: Session, file_id: int, storage_root: Path, *, part: int = 1, count:
     if not rows:
         raise MaterialConflict('资料正文正在更新，请稍后再试。', file_id)
     next_part = rows[-1].part + 1
-    progress = {'reading_part': json.loads(index.metadata_json).get('reading_part', 1)} if include_position else {}
-    return {**progress, 'document':info, 'parts':[part_read(row, index.revision, info['name']) for row in rows],
+    meta = json.loads(index.metadata_json)
+    progress = {'reading_part': meta.get('reading_part', 1)} if include_position else {}
+    starts = meta.get('table_starts', {})
+    return {**progress, 'document':info,
+        'parts':[part_read(row, index.revision, info['name'], first_row=starts.get(str(row.part))) for row in rows],
         'next_call':{'tool':'read_material','args':{'file_id':file_id,'part':next_part,'revision':index.revision}}
             if next_part <= info['total_parts'] else None,
         'boundary':BOUNDARY}
@@ -202,15 +215,24 @@ def _index_batch(db, rows, storage_root):
     return documents, errors
 
 
+def _first_row():
+    return func.json_extract(MaterialIndex.metadata_json,
+                             literal('$.table_starts.') + cast(MaterialChunk.part, String))
+
+
 def _matches(documents, terms):
     # Keep the indexed revision attached to each match, even if OCR is writing new pages.
+    content = MaterialChunk.content
+    if any(c in term for term in terms for c in '|\\-') and any(
+            doc['kind'] in ('csv', 'xlsx') for doc in documents.values()):
+        content = func.sheet_text(content, _first_row())
     return (select(MaterialChunk.file_id, MaterialChunk.part)
             .join(MaterialIndex, MaterialIndex.file_id == MaterialChunk.file_id)
             .join(LibraryFile, LibraryFile.id == MaterialChunk.file_id)
             .where(LibraryFile.deleted_at.is_(None), tuple_(MaterialChunk.file_id, MaterialIndex.revision)
                    .in_([(doc['file_id'], doc['revision']) for doc in documents.values()]),
                    or_(*(contains_text(field, term) for term in terms
-                         for field in (MaterialChunk.content, MaterialChunk.location)))))
+                         for field in (content, MaterialChunk.location)))))
 
 
 def _excerpt(content, terms):
@@ -219,6 +241,18 @@ def _excerpt(content, terms):
     start = max(0, offset - 68)
     end = start + 320
     return ('…' if start else '') + content[start:end] + ('…' if end < len(content) else '')
+
+
+def _preview(row, terms, first_row):
+    if first_row:
+        from openpyxl.utils import get_column_letter
+        for number, cells in sheet_rows(row.content, first_row):
+            for col, value in enumerate(cells, 1):
+                lower = value.lower()
+                if any(term in lower for term in terms):
+                    location = f'{row.location} · {get_column_letter(col)}{number}'
+                    return location, _excerpt(' · '.join(filter(None, cells)), terms)
+    return row.location, _excerpt(row.content, terms)
 
 
 def find_documents(db: Session, query: str, storage_root: Path, *, file_id: int | None = None,
@@ -240,14 +274,15 @@ def find_documents(db: Session, query: str, storage_root: Path, *, file_id: int 
             MaterialChunk.file_id.label('fid'), func.min(MaterialChunk.part).label('first_part'),
             func.json_group_array(MaterialChunk.part).label('parts'))
             .group_by(MaterialChunk.file_id).subquery())
-        matches = (select(groups.c.parts, MaterialChunk).join_from(groups, MaterialChunk,
+        matches = (select(groups.c.parts, MaterialChunk, _first_row()).join_from(groups, MaterialChunk,
             (groups.c.fid == MaterialChunk.file_id) & (groups.c.first_part == MaterialChunk.part))
+            .join(MaterialIndex, MaterialIndex.file_id == MaterialChunk.file_id)
             .order_by(groups.c.fid.desc()).execution_options(populate_existing=True))
-        for raw, row in db.execute(matches):
+        for raw, row, first_row in db.execute(matches):
             info = documents[row.file_id]
+            location, excerpt = _preview(row, terms, first_row)
             hits.append({'file_id':row.file_id, 'name':info['name'], 'revision':info['revision'],
-                         'parts':sorted(json.loads(raw)), 'location':row.location,
-                         'excerpt':_excerpt(row.content, terms)})
+                         'parts':sorted(json.loads(raw)), 'location':location, 'excerpt':excerpt})
     return {'hits':hits, 'terms':terms, 'errors':errors,
             'partial':[{'file_id':doc['file_id'], 'name':doc['name']} for doc in documents.values()
                        if doc['partial'] or doc['warnings']],

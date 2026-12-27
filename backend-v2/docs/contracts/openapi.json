@@ -18264,6 +18264,17 @@
           "target_path": {
             "type": "string",
             "title": "Target Path"
+          },
+          "first_row": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Row"
           }
         },
         "type": "object",
