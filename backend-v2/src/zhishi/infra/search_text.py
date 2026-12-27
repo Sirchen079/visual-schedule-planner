@@ -15,6 +15,18 @@ def contains_text(column, term: str):
     return func.instr(normalized(column, term), term) > 0
 
 
+def material_score(content: str, *terms: str) -> int:
+    """按命中词数、词频和首处命中两侧的上下文排序。"""
+    text = content.lower()
+    relevance = context = 0
+    for term in terms:
+        pos = text.find(term)
+        if pos >= 0:
+            relevance += 20 + min(text.count(term), 10)
+            context = max(context, min(pos, 80) + min(len(text) - pos - len(term), 160))
+    return relevance * 1000 + context
+
+
 def question_text(questions_json: str, answer_json: str, status: str) -> str:
     """问题卡只显示题干、已提交的选项和补充说明。"""
     answers = {}

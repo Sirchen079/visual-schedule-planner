@@ -1,17 +1,26 @@
 """资料库：文件落盘（防重名）+ 链接资源 + 任务关联 + 回收站。
 extracted_text/parse_status 由 解析管道回填，本层只留列。"""
 from __future__ import annotations
+
 import hashlib
 import json
 import re
 import uuid
-from datetime import datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
+
 from fastapi import UploadFile
-from sqlalchemy import select
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session, defer, selectinload
+
+from zhishi.domain.library.schemas import FileQuery, LinkCreate
 from zhishi.domain.models import LibraryFile, Task
-from zhishi.domain.library.schemas import LinkCreate
+from zhishi.infra.local_clock import local_now
+from zhishi.infra.search_text import contains_text
+
+if TYPE_CHECKING:
+    from zhishi.adapters.parsers import ParsedDoc
 
 _SAFE = re.compile(r"[^\w.\-\u4e00-\u9fff]+")
 
@@ -59,8 +68,18 @@ def save_local_file(db: Session, *, storage_root: Path, source: Path, notes: str
 def save_link(db: Session, *, commit: bool = True, **fields) -> LibraryFile:
     """字段即 LinkCreate 字段（title/url/notes/resource_type）。"""
     payload = LinkCreate(**fields)
-    if not payload.url.startswith(("http://", "https://")):
-        raise ValueError("链接必须以 http(s):// 开头")
+    payload.title, payload.url = payload.title.strip(), payload.url.strip()
+    if not payload.title:
+        raise ValueError("请填写链接名称。")
+    url = urlsplit(payload.url)
+    if url.scheme not in ("http", "https") or not url.hostname:
+        raise ValueError("请输入以 http:// 或 https:// 开头的完整网址。")
+    existing = db.execute(select(LibraryFile.id, LibraryFile.deleted_at)
+                          .where(LibraryFile.storage_path == payload.url)).first()
+    if existing:
+        if existing.deleted_at:
+            raise ValueError("此链接已在回收站，可直接恢复。")
+        raise ValueError("此链接已保存，可在资料库按网址查找。")
     row = LibraryFile(original_name=payload.title, storage_path=payload.url, size=0,
                       mime_type="text/uri-list", notes=payload.notes,
                       source_url=payload.url, resource_type=payload.resource_type)
@@ -73,11 +92,42 @@ def save_link(db: Session, *, commit: bool = True, **fields) -> LibraryFile:
     return row
 
 
-def list_files(db: Session, q: str | None = None) -> list[LibraryFile]:
+def _listing(q: str | None = None):
     stmt = select(LibraryFile).options(defer(LibraryFile.extracted_text)).where(LibraryFile.deleted_at.is_(None))
-    if q:
-        stmt = stmt.where(LibraryFile.original_name.contains(q))
-    return list(db.scalars(stmt.order_by(LibraryFile.uploaded_at.desc())))
+    if term := (q or '').strip().lower():
+        stmt = stmt.where(or_(*(contains_text(field, term) for field in
+                                (LibraryFile.original_name, LibraryFile.notes, LibraryFile.source_url))))
+    return stmt
+
+
+def list_files(db: Session, q: str | None = None) -> list[LibraryFile]:
+    return list(db.scalars(_listing(q).order_by(LibraryFile.uploaded_at.desc(), LibraryFile.id.desc())))
+
+
+def file_page(db: Session, params: FileQuery):
+    f = LibraryFile
+    stmt = _listing(params.query)
+    if params.kind in ("media", "document"):
+        media = or_(f.parse_status.in_(("needs_media", "needs_vision")),
+                    *(f.mime_type.startswith(kind + "/") for kind in ("image", "audio", "video")),
+                    *(f.original_name.ilike("%." + ext) for ext in
+                      ("jpg", "jpeg", "png", "webp", "gif", "bmp", "mp4", "mov", "mp3", "wav", "m4a")))
+        stmt = stmt.where(f.resource_type == "file", media if params.kind == "media" else ~media)
+    elif params.kind == "link":
+        stmt = stmt.where(f.resource_type != "file")
+    elif params.kind == "attention":
+        stmt = stmt.where(or_(f.parse_status == "failed", f.md_status.in_(("waiting", "failed", "pending"))))
+    order = {"name": func.search_lower(f.original_name), "size": f.size.desc(),
+             "recent": f.uploaded_at.desc()}[params.order], f.id.desc()
+    total = db.scalar(stmt.with_only_columns(func.count(f.id)))
+    offset = min(params.offset, max(0, total - 1))
+    if params.locate is not None:
+        positions = stmt.with_only_columns(f.id, func.row_number().over(order_by=order).label('pos')).subquery()
+        pos = db.scalar(select(positions.c.pos).where(positions.c.id == params.locate))
+        offset = (pos or 1) - 1
+    offset = offset // params.limit * params.limit
+    rows = list(db.scalars(stmt.order_by(*order).offset(offset).limit(params.limit)))
+    return rows, offset, total
 
 
 def get_file(db: Session, file_id: int) -> LibraryFile:
@@ -88,12 +138,13 @@ def get_file(db: Session, file_id: int) -> LibraryFile:
 
 
 def list_trash(db: Session) -> list[LibraryFile]:
-    return list(db.scalars(select(LibraryFile).where(LibraryFile.deleted_at.is_not(None))
+    return list(db.scalars(select(LibraryFile).options(defer(LibraryFile.extracted_text))
+                           .where(LibraryFile.deleted_at.is_not(None))
                            .order_by(LibraryFile.deleted_at.desc())))
 
 
 def soft_delete(db: Session, file_id: int, *, commit: bool = True) -> None:
-    get_file(db, file_id).deleted_at = datetime.now()
+    get_file(db, file_id).deleted_at = local_now().replace(tzinfo=None)
     if commit:
         db.commit()
     else:
@@ -146,12 +197,15 @@ def detach_from_task(db: Session, task_id: int, file_id: int) -> None:
         db.commit()
 
 
-def update_notes(db: Session, file_id: int, notes: str) -> LibraryFile:
-    row = get_file(db, file_id)
-    row.notes = notes
+def update_notes(db: Session, file_id: int, notes: str, previous: str | None = None) -> LibraryFile:
+    stmt = update(LibraryFile).where(LibraryFile.id == file_id, LibraryFile.deleted_at.is_(None))
+    if previous is not None:
+        stmt = stmt.where(LibraryFile.notes == previous)
+    if not db.execute(stmt.values(notes=notes)).rowcount:
+        get_file(db, file_id)
+        raise ValueError("备注已被修改，请先核对最新内容。")
     db.commit()
-    db.refresh(row)
-    return row
+    return db.get(LibraryFile, file_id, populate_existing=True, options=[defer(LibraryFile.extracted_text)])
 
 
 def list_task_files(db: Session, task_id: int) -> list[LibraryFile]:
@@ -177,40 +231,39 @@ def update_markdown(storage_root: Path, storage_path: str, text: str) -> None:
     write_markdown(storage_root, storage_path, text)
 
 
-# OCR 调度钩子：agent/ocr.py 导入时注入（domain 层不反向依赖 agent）；
-# 未注入（纯单测）时静默跳过，扫描页保持占位、md_status 不进 pending。
-# 约定签名 kicker(db, file_id, storage_root)：实现方不得把请求级 Session/ORM 实例带进后台任务。
+# 由 agent.ocr.register 挂接，后台任务使用独立的 Session。
 ocr_kicker = None
 
 
-def ensure_parsed(db: Session, file: LibraryFile, *, storage_root: Path) -> "ParsedDoc":
-    """解析一次持久化（extracted_text=ParsedDoc JSON），后续零成本读取。
-    image→needs_vision；unsupported→failed（附可读原因）；解析异常→failed。
-    Markdown 副本同步落盘（{原路径}.md）；PDF 含扫描页时按需进入 OCR 管道。"""
+def start_ocr(db: Session, file: LibraryFile, storage_root: Path) -> bool:
+    """先提交文档，再让后台任务读取本次扫描页。缺少配置时保留可续的页码。"""
+    if file.md_status != 'pending':
+        file.md_status = 'pending'
+        db.commit()
+    if ocr_kicker is not None and ocr_kicker(db, file.id, storage_root):
+        return True
+    file.md_status = 'waiting'
+    db.commit()
+    return False
+
+
+def ensure_parsed(db: Session, file: LibraryFile, *, storage_root: Path,
+                  allow_ocr: bool = True) -> ParsedDoc:
+    """资料库阅读和检索只建本机索引。对话附件和主动识别允许调度已配置的 OCR。"""
     from zhishi.adapters.parsers import PARSER_VERSION, ParsedDoc, parse_file
-    if file.parse_status in ('parsed', 'needs_vision') and file.extracted_text and (file.content_sha256 or file.resource_type != 'file'):
-        cached = json.loads(file.extracted_text)
-        if cached.get('parser_version') == PARSER_VERSION or file.parse_status == 'needs_vision':
-            doc = ParsedDoc(**cached)
-            _resume_ocr(db, file, doc, storage_root)
-            return doc
     path = (storage_root.parent / file.storage_path).resolve() if file.resource_type == 'file' else None
     if path is not None and not path.is_relative_to(storage_root.resolve()):
         raise ValueError('附件路径不在资料目录内')
-    if not file.content_sha256 and file.resource_type == "file":
+    if not file.content_sha256 and path is not None and path.is_file():
         # Old v2 attachments are fingerprinted lazily when actually read, not at startup.
-        root = storage_root.resolve()
-        path = (storage_root.parent / file.storage_path).resolve()
-        if not path.is_relative_to(root):
-            raise ValueError("附件路径不在资料目录内")
-        if path.is_file():
-            file.content_sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
-            db.commit()
+        file.content_sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
+        db.commit()
     if file.parse_status in ("parsed", "needs_vision") and file.extracted_text:
         data = json.loads(file.extracted_text)
         if data.get('parser_version') == PARSER_VERSION or file.parse_status == 'needs_vision':
             doc = ParsedDoc(**data)
-            _resume_ocr(db, file, doc, storage_root)
+            if allow_ocr and doc.ocr_pages and file.md_status in ('waiting', 'pending'):
+                start_ocr(db, file, storage_root)
             return doc
         if path is None or not path.is_file():
             data.update(partial=True, warnings=['旧缓存可能只包含开头摘要，不能当作完整原文。'])
@@ -239,18 +292,9 @@ def ensure_parsed(db: Session, file: LibraryFile, *, storage_root: Path) -> "Par
     else:
         if doc.markdown:
             write_markdown(storage_root, file.storage_path, doc.markdown)
-        if doc.ocr_pages and ocr_kicker is not None:
-            file.md_status = "pending"   # 扫描页 OCR 后台补齐；文本页正文已可读
-        else:
-            file.md_status = "done" if doc.markdown else "none"
+        file.md_status = 'waiting' if doc.ocr_pages else ('done' if doc.markdown else 'none')
         file.parse_status, file.extracted_text = "parsed", doc.to_json()
-        if doc.ocr_pages and ocr_kicker is not None:
-            ocr_kicker(db, file.id, storage_root)
     db.commit()
+    if allow_ocr and doc.ocr_pages:
+        start_ocr(db, file, storage_root)
     return doc
-
-
-def _resume_ocr(db: Session, file: LibraryFile, doc: "ParsedDoc", storage_root: Path) -> None:
-    """缓存命中但扫描页 OCR 未完成（可能上次没跑完）：幂等续跑。"""
-    if doc.ocr_pages and file.md_status == 'pending' and ocr_kicker is not None:
-        ocr_kicker(db, file.id, storage_root)

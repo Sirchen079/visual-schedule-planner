@@ -19,12 +19,13 @@ def read_material(db: Session, ctx, file_id: int, part: int = 1, count: int = 3,
 
 
 def search_materials(db: Session, ctx, query: str, file_id: int | None = None,
-                     project_id: int | None = None, file_offset: int = 0, limit: int = 6) -> str:
+                     project_id: int | None = None, file_offset: int = 0, limit: int = 6,
+                     hit_offset: int = 0) -> str:
     """在本地材料正文中检索关键词，不联网。可限定文件或学习项目；不提供范围则搜索资料库。
     query写1至8个短关键词，以空格隔开；每次检查20份文件，返回命中页码/行号和可直接read_material的参数。
-    有更多文件时按next_call继续；检索片段不是完整阅读，不要据此声称读完所有文件。"""
+    按next_call继续读本批的其余命中或下一批文件。检索片段不能代表已读全文。"""
     return json.dumps(reading.search(db, query, _root(ctx), file_id=file_id, project_id=project_id,
-        file_offset=file_offset, limit=limit), ensure_ascii=False)
+        file_offset=file_offset, limit=limit, hit_offset=hit_offset), ensure_ascii=False)
 
 
 for fn in (read_material, search_materials):

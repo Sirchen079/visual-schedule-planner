@@ -1013,6 +1013,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/files/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** File Page */
+        post: operations["file_page_api_files_search_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/files": {
         parameters: {
             query?: never;
@@ -1102,6 +1119,23 @@ export interface paths {
         head?: never;
         /** Update Notes */
         patch: operations["update_notes_api_files__file_id__patch"];
+        trace?: never;
+    };
+    "/api/files/{file_id}/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Download */
+        post: operations["download_api_files__file_id__download_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/files/{file_id}/restore": {
@@ -2966,7 +3000,8 @@ export interface paths {
         /** Search */
         get: operations["search_api_materials_search_get"];
         put?: never;
-        post?: never;
+        /** Find Documents */
+        post: operations["find_documents_api_materials_search_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4266,6 +4301,65 @@ export interface components {
             /** Items */
             items: components["schemas"]["DayItemOut"][];
         };
+        /** DocumentError */
+        DocumentError: {
+            /** File Id */
+            file_id: number;
+            /** Name */
+            name: string;
+            /** Error */
+            error: string;
+        };
+        /** DocumentHit */
+        DocumentHit: {
+            /** File Id */
+            file_id: number;
+            /** Name */
+            name: string;
+            /** Revision */
+            revision: string;
+            /** Parts */
+            parts: number[];
+            /** Location */
+            location: string;
+            /** Excerpt */
+            excerpt: string;
+        };
+        /** DocumentName */
+        DocumentName: {
+            /** File Id */
+            file_id: number;
+            /** Name */
+            name: string;
+        };
+        /** DocumentQuery */
+        DocumentQuery: {
+            /** Query */
+            query: string;
+            /** File Id */
+            file_id?: number | null;
+            /** Project Id */
+            project_id?: number | null;
+            /** Before File Id */
+            before_file_id?: number | null;
+        };
+        /** DocumentResults */
+        DocumentResults: {
+            /** Terms */
+            terms: string[];
+            /** Hits */
+            hits: components["schemas"]["DocumentHit"][];
+            /** Partial */
+            partial: components["schemas"]["DocumentName"][];
+            /** Errors */
+            errors: components["schemas"]["DocumentError"][];
+            /** Checked */
+            checked: number;
+            /** Remaining */
+            remaining: number;
+            /** Next Before */
+            next_before: number | null;
+        };
         /** Draft */
         Draft: {
             /**
@@ -4759,6 +4853,47 @@ export interface components {
              * Format: date-time
              */
             uploaded_at: string;
+        };
+        /** FilePage */
+        FilePage: {
+            /** Items */
+            items: components["schemas"]["FileOut"][];
+            /** Total */
+            total: number;
+            /** Offset */
+            offset: number;
+        };
+        /** FileQuery */
+        FileQuery: {
+            /**
+             * Query
+             * @default
+             */
+            query?: string;
+            /**
+             * Kind
+             * @default all
+             * @enum {string}
+             */
+            kind?: "all" | "document" | "media" | "link" | "attention";
+            /**
+             * Order
+             * @default recent
+             * @enum {string}
+             */
+            order?: "recent" | "name" | "size";
+            /**
+             * Offset
+             * @default 0
+             */
+            offset?: number;
+            /**
+             * Limit
+             * @default 30
+             */
+            limit?: number;
+            /** Locate */
+            locate?: number | null;
         };
         /** FocusItem */
         FocusItem: {
@@ -5581,8 +5716,9 @@ export interface components {
             /**
              * Resource Type
              * @default link
+             * @enum {string}
              */
-            resource_type?: string;
+            resource_type?: "link" | "video";
         };
         /** LocalSearchHit */
         LocalSearchHit: {
@@ -6132,6 +6268,13 @@ export interface components {
              * Format: date-time
              */
             expected_updated_at: string;
+        };
+        /** NotesEdit */
+        NotesEdit: {
+            /** Notes */
+            notes: string;
+            /** Previous */
+            previous?: string | null;
         };
         /** NotificationDigest */
         NotificationDigest: {
@@ -10498,6 +10641,39 @@ export interface operations {
             };
         };
     };
+    file_page_api_files_search_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FileQuery"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FilePage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_files_api_files_get: {
         parameters: {
             query?: {
@@ -10717,9 +10893,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["NotesEdit"];
             };
         };
         responses: {
@@ -10730,6 +10904,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FileOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    download_api_files__file_id__download_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                file_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
                 };
             };
             /** @description Validation Error */
@@ -14829,6 +15034,7 @@ export interface operations {
                 project_id?: number | null;
                 file_offset?: number;
                 limit?: number;
+                hit_offset?: number;
             };
             header?: never;
             path?: never;
@@ -14843,6 +15049,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MaterialSearch"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    find_documents_api_materials_search_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DocumentQuery"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DocumentResults"];
                 };
             };
             /** @description Validation Error */

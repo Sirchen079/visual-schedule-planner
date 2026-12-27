@@ -1,10 +1,18 @@
+import json
 from datetime import datetime
-from fastapi import APIRouter, Depends, Form, HTTPException, Request, UploadFile, status
+from pathlib import Path
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
+
 from zhishi.domain.library import service
-from zhishi.domain.library.schemas import LinkCreate
+from zhishi.domain.library.schemas import FileQuery, LinkCreate, NotesEdit
 from zhishi.server.deps import get_db
+
+DbSession = Annotated[Session, Depends(get_db)]
 
 router = APIRouter(prefix="/api/files", tags=["library"])
 
@@ -21,7 +29,7 @@ class FileOut(BaseModel):
     source_url: str | None = None
     resource_type: str              # file/link/video
     parse_status: str               # pending/parsed/failed/needs_vision
-    md_status: str = 'none'         # Markdown 副本：none/done/pending（扫描页 OCR 中）/failed
+    md_status: str = 'none'         # none/done/waiting（待识别）/pending（识别中）/failed
     uploaded_at: datetime
 
 
@@ -29,9 +37,20 @@ class OkOut(BaseModel):
     ok: bool
 
 
+class FilePage(BaseModel):
+    items: list[FileOut]
+    total: int
+    offset: int
+
+
+@router.post("/search", response_model=FilePage)
+def file_page(params: FileQuery, db: DbSession):
+    items, offset, total = service.file_page(db, params)
+    return {"items": [_file_dict(f) for f in items], "offset": offset, "total": total}
+
+
 @router.post("", status_code=201, response_model=FileOut)
-def upload(file: UploadFile, notes: str = Form(""),
-           db: Session = Depends(get_db), request: Request = None):
+def upload(file: UploadFile, request: Request, db: DbSession, notes: str = Form("")):
     """上传文件。notes 为 multipart 表单域。"""
     storage_root = request.app.state.storage_root
     row = service.save_upload(db, storage_root=storage_root, upload=file, notes=notes)
@@ -39,7 +58,7 @@ def upload(file: UploadFile, notes: str = Form(""),
 
 
 @router.post("/links", status_code=201, response_model=FileOut)
-def create_link(payload: LinkCreate, db: Session = Depends(get_db)):
+def create_link(payload: LinkCreate, db: DbSession):
     try:
         return _file_dict(service.save_link(db, **payload.model_dump()))
     except ValueError as ex:
@@ -47,38 +66,58 @@ def create_link(payload: LinkCreate, db: Session = Depends(get_db)):
 
 
 @router.get("", response_model=list[FileOut])
-def list_files(q: str | None = None, db: Session = Depends(get_db)):
+def list_files(db: DbSession, q: str | None = None):
     return [_file_dict(f) for f in service.list_files(db, q=q)]
 
 
 @router.get("/trash", response_model=list[FileOut])
-def list_trash(db: Session = Depends(get_db)):
+def list_trash(db: DbSession):
     return [_file_dict(f) for f in service.list_trash(db)]
 
 
 @router.get("/tasks/{task_id}", response_model=list[FileOut])
-def task_files(task_id: int, db: Session = Depends(get_db)):
+def task_files(task_id: int, db: DbSession):
     return [_file_dict(f) for f in service.list_task_files(db, task_id)]
 
 
 @router.get("/{file_id}", response_model=FileOut)
-def get_file(file_id: int, db: Session = Depends(get_db)):
-    try:
-        return _file_dict(service.get_file(db, file_id))
-    except LookupError:
+def get_file(file_id: int, db: DbSession):
+    file = db.get(service.LibraryFile, file_id, options=[defer(service.LibraryFile.extracted_text)])
+    if not file or file.deleted_at:
         raise HTTPException(404, "文件不存在")
+    return _file_dict(file)
+
+
+@router.post("/{file_id}/download", response_class=FileResponse,
+             responses={200: {"content": {"application/octet-stream": {
+                 "schema": {"type": "string", "format": "binary"}}}}})
+def download(file_id: int, request: Request, db: DbSession):
+    try:
+        file = service.get_file(db, file_id)
+    except LookupError:
+        raise HTTPException(404, "文件不存在或已移到回收站")
+    root = request.app.state.storage_root
+    if file.resource_type != "file":
+        raise HTTPException(400, "网页链接没有本地原件")
+    path = (root.parent / file.storage_path).resolve()
+    if path.parent != root.resolve() or not path.is_file():
+        raise HTTPException(404, "找不到本机保存的原件")
+    return FileResponse(path, filename=Path(file.original_name).name, media_type="application/octet-stream",
+                        headers={"X-Content-Type-Options": "nosniff"})
 
 
 @router.patch("/{file_id}", response_model=FileOut)
-def update_notes(file_id: int, body: dict, db: Session = Depends(get_db)):
+def update_notes(file_id: int, body: NotesEdit, db: DbSession):
     try:
-        return _file_dict(service.update_notes(db, file_id, body.get("notes", "")))
+        return _file_dict(service.update_notes(db, file_id, body.notes, body.previous))
     except LookupError:
         raise HTTPException(404, "文件不存在")
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
 
 
 @router.delete("/{file_id}", status_code=204)
-def soft_delete(file_id: int, db: Session = Depends(get_db)) -> None:
+def soft_delete(file_id: int, db: DbSession) -> None:
     try:
         service.soft_delete(db, file_id)
     except LookupError:
@@ -86,7 +125,7 @@ def soft_delete(file_id: int, db: Session = Depends(get_db)) -> None:
 
 
 @router.post("/{file_id}/restore", response_model=FileOut)
-def restore(file_id: int, db: Session = Depends(get_db)):
+def restore(file_id: int, db: DbSession):
     try:
         return _file_dict(service.restore(db, file_id))
     except LookupError:
@@ -94,7 +133,7 @@ def restore(file_id: int, db: Session = Depends(get_db)):
 
 
 @router.delete("/{file_id}/purge", status_code=204)
-def purge(file_id: int, db: Session = Depends(get_db), request: Request = None) -> None:
+def purge(file_id: int, db: DbSession, request: Request) -> None:
     try:
         service.purge(db, file_id, storage_root=request.app.state.storage_root)
     except LookupError:
@@ -102,7 +141,7 @@ def purge(file_id: int, db: Session = Depends(get_db), request: Request = None) 
 
 
 @router.post("/{file_id}/reparse", response_model=FileOut)
-def reparse(file_id: int, request: Request, db: Session = Depends(get_db)):
+def reparse(file_id: int, request: Request, db: DbSession):
     """清除解析缓存重建（Markdown 管道升级或扫描页 OCR 失败后的重试入口）。
     office/文本同步重建；含扫描页的 PDF 重建后交后台 OCR（md_status=pending）。"""
     row = db.get(service.LibraryFile, file_id)
@@ -110,21 +149,33 @@ def reparse(file_id: int, request: Request, db: Session = Depends(get_db)):
         raise HTTPException(404, "文件不存在")
     if row.resource_type != 'file':
         raise HTTPException(400, "链接资源没有可重建的文件正文")
+    if row.md_status == "pending":
+        return _file_dict(row)
+    storage_root = request.app.state.storage_root
+    if row.md_status in ("waiting", "failed") and service.markdown_path(storage_root, row.storage_path).is_file():
+        from zhishi.agent.ocr import remaining_pages
+        snapshot = json.loads(row.extracted_text or '{}')
+        path = service.markdown_path(storage_root, row.storage_path)
+        if (path.parent == storage_root.resolve() and snapshot.get('kind') == 'pdf'
+                and remaining_pages(snapshot, path.read_text(encoding='utf-8'))):
+            if not service.start_ocr(db, row, storage_root):
+                raise HTTPException(422, "请先在设置中填写扫描件 OCR 服务地址、模型和密钥。")
+            db.refresh(row)
+            return _file_dict(row)
     row.parse_status, row.extracted_text, row.md_status = 'pending', None, 'none'
     db.commit()
-    storage_root = request.app.state.storage_root
     try:
         service.ensure_parsed(db, row, storage_root=storage_root)
     except ValueError as exc:
         raise HTTPException(422, str(exc))
-    except Exception as exc:
-        raise HTTPException(500, f"重新解析失败：{str(exc)[:300]}")
+    except OSError as exc:
+        raise HTTPException(500, "无法写入解析结果，请检查资料库目录。") from exc
     db.refresh(row)
     return _file_dict(row)
 
 
 @router.post("/{file_id}/attach/{task_id}", response_model=OkOut)
-def attach(file_id: int, task_id: int, db: Session = Depends(get_db)):
+def attach(file_id: int, task_id: int, db: DbSession):
     try:
         service.attach_to_task(db, task_id, file_id)
     except LookupError:
@@ -133,7 +184,7 @@ def attach(file_id: int, task_id: int, db: Session = Depends(get_db)):
 
 
 @router.post("/{file_id}/detach/{task_id}", response_model=OkOut)
-def detach(file_id: int, task_id: int, db: Session = Depends(get_db)):
+def detach(file_id: int, task_id: int, db: DbSession):
     try:
         service.detach_from_task(db, task_id, file_id)
     except LookupError:

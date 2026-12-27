@@ -87,7 +87,7 @@ async def ocr_image(model, png: bytes) -> str:
 
 
 def _page_pattern(page: int) -> re.Pattern:
-    return re.compile(rf'## 第 {page} 页（扫描页）\n.*?(?=\n## |\Z)', re.S)
+    return re.compile(rf'## 第 {page} 页（扫描页）\n.*?(?=\n## |\Z)', re.DOTALL)
 
 
 def replace_page_section(markdown: str, page: int, text: str) -> str:
@@ -114,17 +114,20 @@ def _session_factory(db):
     return sessionmaker(bind=db.get_bind(), expire_on_commit=False)
 
 
-def kick(db, file_id: int, storage_root: Path) -> None:
+def kick(db, file_id: int, storage_root: Path) -> bool:
     """ensure_parsed 的调度钩子：已配置 OCR 且该文件未在转换中 → 投递后台任务。
     请求级 Session 只在 kick 内同步读配置，不进任务；从任意线程可安全调用。"""
-    if file_id in _inflight or _main_loop is None or _main_loop.is_closed():
-        return
+    if file_id in _inflight:
+        return True
+    if _main_loop is None or _main_loop.is_closed():
+        return False
     cfg = load_ocr_config(db)
     if cfg is None:
-        return
+        return False
     factory = _session_factory(db)
     _inflight.add(file_id)
     _spawn(_convert(factory, Path(storage_root), file_id, cfg))
+    return True
 
 
 def _spawn(coro) -> None:
@@ -138,63 +141,79 @@ def _spawn(coro) -> None:
     future.add_done_callback(_futures.discard)
 
 
+def remaining_pages(snapshot: dict, markdown: str) -> list[int]:
+    # 2.35 及更早版本在首个成功页回填时丢失了剩余页码，仍有原始的扫描页占位。
+    pages = snapshot.get('ocr_pages') or []
+    if pages:
+        return pages
+    return [int(n) for n in re.findall(r'^## 第 (\d+) 页（扫描页）\n\n（此页为扫描图像，等待 OCR 识别）', markdown, re.MULTILINE)]
+
+
 async def _convert(factory, storage_root: Path, file_id: int, cfg: dict) -> None:
     from zhishi.adapters.parsers import doc_from_markdown
     from zhishi.domain.library import service
     from zhishi.domain.models import LibraryFile
 
     _inflight.add(file_id)
-    failures: list[str] = []
+    failures: list[int] = []
+    stored = None
     try:
         with factory() as db:
             file = db.get(LibraryFile, file_id)
             if file is None or file.deleted_at is not None or file.md_status != 'pending':
                 return
-            md_path = service.markdown_path(storage_root, file.storage_path)
-            source = (storage_root.parent / file.storage_path).resolve()
-            if not md_path.is_file() or not source.is_file():
+            stored = file.storage_path
+            md_path = service.markdown_path(storage_root, stored)
+            source = (storage_root.parent / stored).resolve()
+            if (source.parent != storage_root.resolve() or md_path.parent != source.parent
+                    or not md_path.is_file() or not source.is_file()):
                 file.md_status = 'failed'
                 db.commit()
                 return
-            kind = json.loads(file.extracted_text or '{}').get('kind', 'pdf')
-            pending = json.loads(file.extracted_text or '{}').get('ocr_pages', [])[:MAX_OCR_PAGES]
+            snapshot = json.loads(file.extracted_text or '{}')
             markdown = md_path.read_text(encoding='utf-8')
+            pages = remaining_pages(snapshot, markdown)
+            warnings = [w for w in snapshot.get('warnings', [])
+                        if '扫描页' not in w and 'OCR 未完成' not in w]
+            if not pages:
+                file.md_status = 'done'
+                db.commit()
+                return
         model = build_ocr_model(cfg)
-        for page in pending:
+        batch = pages[:MAX_OCR_PAGES]
+        for i, page in enumerate(batch, 1):
             try:
                 png = await asyncio.to_thread(_render_page, source, page)
                 text = await asyncio.wait_for(ocr_image(model, png), PAGE_TIMEOUT)
                 markdown = replace_page_section(markdown, page, text)
-            except Exception as exc:  # 单页失败不拖垮整篇；保留占位可重试
-                failures.append(f'第 {page} 页：{str(exc)[:120]}')
-                continue
-            # 每页落盘回填：中途可读（read_material 每次读取重建索引，随读随新）
+            except Exception:  # noqa: BLE001 -- one failed page must not lose the other pages.
+                failures.append(page)
+            # 已识别的页立即可读。中途退出只续未完成页，失败页保留在下一次重试中。
+            remaining = failures + pages[i:]
+            notices = list(warnings)
+            if failures:
+                notices.append(f'扫描页识别失败：第 {", ".join(map(str, failures[:10]))} 页。可在资料库重试。')
+            if len(pages) > MAX_OCR_PAGES:
+                notices.append(f'每次最多识别 {MAX_OCR_PAGES} 个扫描页，可在资料库继续。')
+            if remaining:
+                notices.append(f'还有 {len(remaining)} 个扫描页未识别。')
+            doc = doc_from_markdown('pdf', markdown, warnings=notices)
+            doc.ocr_pages = remaining
+            doc.partial = bool(remaining or warnings) or doc.partial
             with factory() as db:
                 file = db.get(LibraryFile, file_id)
-                if file is None or file.deleted_at is not None:
+                if (file is None or file.deleted_at is not None or file.storage_path != stored
+                        or file.md_status != 'pending'):
                     return
-                service.write_markdown(storage_root, file.storage_path, markdown)
-                failed_pages = [p for p in pending
-                                if any(f.startswith(f'第 {p} 页：') for f in failures)]
-                doc = doc_from_markdown(kind, markdown, warnings=[
-                    f'第 {p} 页 OCR 未完成' for p in failed_pages])
+                service.write_markdown(storage_root, stored, markdown)
                 file.parse_status, file.extracted_text = 'parsed', doc.to_json()
+                if i == len(batch):
+                    file.md_status = 'failed' if failures else ('waiting' if remaining else 'done')
                 db.commit()
-        with factory() as db:
-            file = db.get(LibraryFile, file_id)
-            if file is None or file.deleted_at is not None:
-                return
-            service.write_markdown(storage_root, file.storage_path, markdown)
-            doc = doc_from_markdown(kind, markdown, warnings=[
-                f'扫描页 OCR 失败（{"；".join(failures[:5])}）'] if failures else [])
-            file.parse_status, file.extracted_text = 'parsed', doc.to_json()
-            file.md_status = 'failed' if failures else 'done'
-            db.commit()
     except Exception:
-        # 任务级失败（如模型构造失败）：置 failed 让用户可重试，不吞异常不留死 pending
         with factory() as db:
             file = db.get(LibraryFile, file_id)
-            if file is not None:
+            if file and file.storage_path == stored and file.md_status == 'pending':
                 file.md_status = 'failed'
                 db.commit()
         import logging
@@ -211,9 +230,13 @@ def resume_pending(session_factory, storage_root: Path) -> int:
         pending_ids = list(db.scalars(select(LibraryFile.id).where(
             LibraryFile.md_status == 'pending', LibraryFile.deleted_at.is_(None))))
         cfg = load_ocr_config(db)
+        if cfg is None:
+            if pending_ids:
+                from sqlalchemy import update
+                db.execute(update(LibraryFile).where(LibraryFile.id.in_(pending_ids)).values(md_status='waiting'))
+                db.commit()
+            return 0
         factory = _session_factory(db)
-    if cfg is None:
-        return 0
     for file_id in pending_ids:
         if file_id in _inflight:
             continue

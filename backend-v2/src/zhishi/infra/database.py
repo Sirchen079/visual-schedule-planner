@@ -1,10 +1,13 @@
 from __future__ import annotations
+
 from pathlib import Path
+
 from sqlalchemy import create_engine, event
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
+
 from zhishi.domain.models import Base
-from zhishi.infra.search_text import matches_formatted, question_text
+from zhishi.infra.search_text import matches_formatted, material_score, question_text
 
 
 def make_engine(db_path: Path) -> Engine:
@@ -17,6 +20,7 @@ def make_engine(db_path: Path) -> Engine:
         dbapi_conn.create_function("search_lower", 1, lambda s: s.lower() if s else s, deterministic=True)
         dbapi_conn.create_function("matches_formatted", 2, matches_formatted, deterministic=True)
         dbapi_conn.create_function("question_text", 3, question_text, deterministic=True)
+        dbapi_conn.create_function("material_score", -1, material_score, deterministic=True)
         cur = dbapi_conn.cursor()
         cur.execute("PRAGMA journal_mode=WAL")
         cur.execute("PRAGMA foreign_keys=ON")
@@ -29,6 +33,17 @@ def make_engine(db_path: Path) -> Engine:
 def create_all(engine: Engine) -> None:
     import zhishi.domain.models  # noqa: F401 确保表定义注册
     Base.metadata.create_all(engine)
+    # 重新解析和扫描件逐页回填写入同一列。旧片段和版本必须一起失效，
+    # 否则计划中已保存的引用可能仍通过旧索引的核对。
+    with engine.begin() as conn:
+        conn.exec_driver_sql("""
+            CREATE TRIGGER IF NOT EXISTS invalidate_material_index
+            AFTER UPDATE OF extracted_text, parse_status ON library_files
+            BEGIN
+                DELETE FROM material_chunks WHERE file_id = NEW.id;
+                DELETE FROM material_indexes WHERE file_id = NEW.id;
+            END
+        """)
 
 
 def make_session_factory(engine: Engine) -> sessionmaker[Session]:

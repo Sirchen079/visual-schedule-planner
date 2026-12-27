@@ -16,8 +16,13 @@ from itertools import islice
 from pathlib import Path
 
 from zhishi.adapters.markdown_convert import (
-    csv_markdown, docx_markdown, extract_pipe_tables, feed_markdown_blocks,
-    pptx_markdown, xlsx_markdown)
+    csv_markdown,
+    docx_markdown,
+    extract_pipe_tables,
+    feed_markdown_blocks,
+    pptx_markdown,
+    xlsx_markdown,
+)
 
 PARSER_VERSION = 3
 MAX_CHARS = 30_000
@@ -167,7 +172,7 @@ def _parse_pdf(path: Path) -> ParsedDoc:
     if doc.ocr_pages:
         builder.warn(f'第 {", ".join(map(str, doc.ocr_pages[:10]))}'
                      f'{"…" if len(doc.ocr_pages) > 10 else ""} 页为扫描页，'
-                     '已转交 OCR 识别；未配置 OCR 模型时这些页没有正文。')
+                     '识别完成后可搜索这些页的正文。')
     markdown = '\n\n'.join(md_parts)
     doc.markdown = markdown[:MAX_DOCUMENT_CHARS]
     doc.text = markdown[:MAX_CHARS]

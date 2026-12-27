@@ -3673,6 +3673,47 @@
         }
       }
     },
+    "/api/files/search": {
+      "post": {
+        "tags": [
+          "library"
+        ],
+        "summary": "File Page",
+        "operationId": "file_page_api_files_search_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FileQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FilePage"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/files": {
       "post": {
         "tags": [
@@ -3941,9 +3982,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "additionalProperties": true,
-                "title": "Body"
+                "$ref": "#/components/schemas/NotesEdit"
               }
             }
           }
@@ -3991,6 +4030,49 @@
         "responses": {
           "204": {
             "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/files/{file_id}/download": {
+      "post": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Download",
+        "operationId": "download_api_files__file_id__download_post",
+        "parameters": [
+          {
+            "name": "file_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "File Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -10178,6 +10260,17 @@
               "default": 6,
               "title": "Limit"
             }
+          },
+          {
+            "name": "hit_offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Hit Offset"
+            }
           }
         ],
         "responses": {
@@ -10187,6 +10280,45 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/MaterialSearch"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "materials"
+        ],
+        "summary": "Find Documents",
+        "operationId": "find_documents_api_materials_search_post",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DocumentQuery"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentResults"
                 }
               }
             }
@@ -13573,6 +13705,201 @@
         ],
         "title": "DayViewOut"
       },
+      "DocumentError": {
+        "properties": {
+          "file_id": {
+            "type": "integer",
+            "title": "File Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "error": {
+            "type": "string",
+            "title": "Error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file_id",
+          "name",
+          "error"
+        ],
+        "title": "DocumentError"
+      },
+      "DocumentHit": {
+        "properties": {
+          "file_id": {
+            "type": "integer",
+            "title": "File Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "revision": {
+            "type": "string",
+            "title": "Revision"
+          },
+          "parts": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Parts"
+          },
+          "location": {
+            "type": "string",
+            "title": "Location"
+          },
+          "excerpt": {
+            "type": "string",
+            "title": "Excerpt"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file_id",
+          "name",
+          "revision",
+          "parts",
+          "location",
+          "excerpt"
+        ],
+        "title": "DocumentHit"
+      },
+      "DocumentName": {
+        "properties": {
+          "file_id": {
+            "type": "integer",
+            "title": "File Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file_id",
+          "name"
+        ],
+        "title": "DocumentName"
+      },
+      "DocumentQuery": {
+        "properties": {
+          "query": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Query"
+          },
+          "file_id": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File Id"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
+          },
+          "before_file_id": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Before File Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "query"
+        ],
+        "title": "DocumentQuery"
+      },
+      "DocumentResults": {
+        "properties": {
+          "terms": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Terms"
+          },
+          "hits": {
+            "items": {
+              "$ref": "#/components/schemas/DocumentHit"
+            },
+            "type": "array",
+            "title": "Hits"
+          },
+          "partial": {
+            "items": {
+              "$ref": "#/components/schemas/DocumentName"
+            },
+            "type": "array",
+            "title": "Partial"
+          },
+          "errors": {
+            "items": {
+              "$ref": "#/components/schemas/DocumentError"
+            },
+            "type": "array",
+            "title": "Errors"
+          },
+          "checked": {
+            "type": "integer",
+            "title": "Checked"
+          },
+          "remaining": {
+            "type": "integer",
+            "title": "Remaining"
+          },
+          "next_before": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Before"
+          }
+        },
+        "type": "object",
+        "required": [
+          "terms",
+          "hits",
+          "partial",
+          "errors",
+          "checked",
+          "remaining",
+          "next_before"
+        ],
+        "title": "DocumentResults"
+      },
       "Draft": {
         "properties": {
           "text": {
@@ -14914,6 +15241,90 @@
           "uploaded_at"
         ],
         "title": "FileOut"
+      },
+      "FilePage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/FileOut"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "offset": {
+            "type": "integer",
+            "title": "Offset"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "offset"
+        ],
+        "title": "FilePage"
+      },
+      "FileQuery": {
+        "properties": {
+          "query": {
+            "type": "string",
+            "title": "Query",
+            "default": ""
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "all",
+              "document",
+              "media",
+              "link",
+              "attention"
+            ],
+            "title": "Kind",
+            "default": "all"
+          },
+          "order": {
+            "type": "string",
+            "enum": [
+              "recent",
+              "name",
+              "size"
+            ],
+            "title": "Order",
+            "default": "recent"
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Offset",
+            "default": 0
+          },
+          "limit": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "default": 30
+          },
+          "locate": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Locate"
+          }
+        },
+        "type": "object",
+        "title": "FileQuery"
       },
       "FocusItem": {
         "properties": {
@@ -17040,6 +17451,10 @@
           },
           "resource_type": {
             "type": "string",
+            "enum": [
+              "link",
+              "video"
+            ],
             "title": "Resource Type",
             "default": "link"
           }
@@ -18261,6 +18676,30 @@
           "expected_updated_at"
         ],
         "title": "MoveJournal"
+      },
+      "NotesEdit": {
+        "properties": {
+          "notes": {
+            "type": "string",
+            "title": "Notes"
+          },
+          "previous": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous"
+          }
+        },
+        "type": "object",
+        "required": [
+          "notes"
+        ],
+        "title": "NotesEdit"
       },
       "NotificationDigest": {
         "properties": {

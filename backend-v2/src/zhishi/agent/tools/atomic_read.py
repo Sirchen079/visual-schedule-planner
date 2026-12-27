@@ -1,11 +1,14 @@
 """L1 只读工具：包装 领域服务，返回模型可读的紧凑文本。
 签名约定：第一参数 db: Session（runtime 负责注入），其余参数即工具 schema。"""
 from __future__ import annotations
-from typing import Annotated
-from pydantic import Field
+
 import json
 from datetime import date
+from typing import Annotated
+
+from pydantic import Field
 from sqlalchemy.orm import Session
+
 from zhishi.agent.tools.registry import ToolSpec, register
 from zhishi.domain.tasks.deadlines import deadline_time
 
@@ -88,8 +91,8 @@ def get_range_load(db: Session, start: str, days: int) -> str:
 
 def find_free_slots(db: Session, day: str, min_minutes: int = 30) -> str:
     """查找某天工作时段内的空闲时段（≥min_minutes 连续段）。安排新事项前先查空闲。"""
-    from zhishi.domain.schedule import conflicts as cf
     from zhishi.domain import settingsvc
+    from zhishi.domain.schedule import conflicts as cf
     working = settingsvc.working_hours(db)
     return _json(cf.find_free_slots(db, date.fromisoformat(day), working=working,
                                     min_minutes=min_minutes))
@@ -140,7 +143,7 @@ def get_time_stats(db: Session, days: Annotated[int, Field(ge=1, le=3660)] = 7,
 def list_files(db: Session, query: str | None = None,
                limit: Annotated[int, Field(ge=1, le=50)] = 20,
                offset: Annotated[int, Field(ge=0)] = 0) -> str:
-    """按名称查询资料库文件/链接，返回 items/total/next_call。读取正文用 items 中的 file_id；
+    """按名称、备注或网址查询资料库，返回 items/total/next_call。读取正文用 items 中的 file_id；
     查找不到时按 next_call 翻页或缩短 query，不把首屏当作全部资料。"""
     from zhishi.domain.library import service as ls
     if not 1 <= limit <= 50 or offset < 0:
@@ -195,7 +198,7 @@ _READ_SPECS = [
 
 def _install() -> None:
     try:
-        import zhishi.agent.tools.atomic_write  # noqa: F401 触发写类注册（任务 5 补全）
+        import zhishi.agent.tools.atomic_write  # 触发写类工具注册
     except ImportError:
         pass
     import zhishi.agent.tools.macro_specs  # noqa: F401 触发 L2/L3 大颗粒工具注册

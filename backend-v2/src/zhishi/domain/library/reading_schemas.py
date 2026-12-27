@@ -48,6 +48,39 @@ class MaterialSearch(BaseModel):
     boundary: str
 
 
+class DocumentQuery(BaseModel):
+    query: str = Field(min_length=1, max_length=200)
+    file_id: int | None = Field(default=None, gt=0)
+    project_id: int | None = Field(default=None, gt=0)
+    before_file_id: int | None = Field(default=None, gt=0)
+
+
+class DocumentName(BaseModel):
+    file_id: int
+    name: str
+
+
+class DocumentHit(DocumentName):
+    revision: str
+    parts: list[int]
+    location: str
+    excerpt: str
+
+
+class DocumentError(DocumentName):
+    error: str
+
+
+class DocumentResults(BaseModel):
+    terms: list[str]
+    hits: list[DocumentHit]
+    partial: list[DocumentName]
+    errors: list[DocumentError]
+    checked: int
+    remaining: int
+    next_before: int | None
+
+
 class SourceReference(BaseModel):
     source_id: int = Field(gt=0)
     part: int = Field(gt=0)

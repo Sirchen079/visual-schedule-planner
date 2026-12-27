@@ -281,6 +281,7 @@ def search(db: Session, request: SearchRequest) -> list[SearchGroup]:
                 load_only(
                     LibraryFile.original_name,
                     LibraryFile.notes,
+                    LibraryFile.source_url,
                     LibraryFile.uploaded_at,
                 )
             )
@@ -289,6 +290,7 @@ def search(db: Session, request: SearchRequest) -> list[SearchGroup]:
                 or_(
                     contains(LibraryFile.original_name),
                     contains(LibraryFile.notes),
+                    contains(LibraryFile.source_url),
                 ),
             )
             .order_by(
@@ -300,7 +302,7 @@ def search(db: Session, request: SearchRequest) -> list[SearchGroup]:
 
         def file_hit(row):
             hit = LocalSearchHit(id=row.id, title=row.original_name, day=row.uploaded_at.date())
-            return annotate(hit, ("备注", row.notes))
+            return annotate(hit, ("备注", row.notes), ("网址", row.source_url))
 
         group("file", stmt, file_hit)
 

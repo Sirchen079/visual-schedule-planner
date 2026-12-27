@@ -1,0 +1,175 @@
+"""End-to-end tests for the library, its local search, and agent pagination."""
+from urllib.parse import unquote
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import event
+
+from zhishi.domain.models import LibraryFile, MaterialIndex
+from zhishi.server.app import create_app
+
+
+@pytest.fixture
+def client(tmp_path):
+    with TestClient(create_app(data_dir=tmp_path)) as c:
+        yield c
+
+
+def add(c, name, content='核对内容', notes=''):
+    file = (name, content.encode(), 'application/octet-stream')
+    return c.post('/api/files', files={'file': file}, data={'notes': notes}).raise_for_status().json()
+
+
+def find(c, query='核对', **kwargs):
+    return c.post('/api/materials/search', json={'query': query, **kwargs}).raise_for_status().json()
+
+
+def page(c, **kwargs):
+    return c.post('/api/files/search', json=kwargs).raise_for_status().json()
+
+
+def test_file_cursor_and_agent_hit_pages(client):
+    c = client
+    ids = [add(c, f'资料 {i}.txt')['id'] for i in range(32)]
+    first = find(c)
+    assert first['checked'] == 20 and first['remaining'] == 12
+    assert [item['file_id'] for item in first['hits']] == ids[::-1][:20]
+    # New arrivals and removing an already returned record cannot displace the next file.
+    c.delete(f'/api/files/{ids[-1]}').raise_for_status()
+    new = add(c, '更新.txt')
+    tail = find(c, before_file_id=first['next_before'])
+    assert tail['checked'] == 12 and tail['remaining'] == 0 and tail['next_before'] is None
+    assert [item['file_id'] for item in tail['hits']] == ids[11::-1]
+
+    params = {'query':'核对', 'limit':6}
+    seen = []
+    while params:
+        result = c.get('/api/materials/search', params=params).raise_for_status().json()
+        assert len(result['hits']) <= 6
+        seen.extend(hit['file_id'] for hit in result['hits'])
+        args = result['next_call'] and result['next_call']['args']
+        params = {k:v for k,v in args.items() if v is not None} if args else None
+        assert len(seen) <= 32
+    assert seen == [*ids[:-1], new['id']]
+
+
+def test_late_hit_after_two_thousand_sections_and_section_names(client):
+    c = client
+    body = '\n'.join(f'## 位置 {i}\n\n核对预算，请检查。\n' for i in range(2005))
+    file = add(c, '明细.md', body + '\n## 最后一页\n\n核对预算 ' + '核对'*12)
+    result = find(c)
+    assert len(result['hits']) == 1
+    hit = result['hits'][0]
+    assert hit['parts'] == list(range(1, 2007))
+    assert find(c, '最后一页')['hits'][0]['parts'] == [2006]
+    ranked = c.get('/api/materials/search', params={'query':'核对'}).json()
+    assert ranked['hits'][0]['part'] == 2006
+    assert ranked['next_call']['args']['hit_offset'] == 6
+    one = c.get(f'/api/materials/{file["id"]}', params={'revision':hit['revision'],'part':2006}).json()
+    assert one['parts'][0]['location'] == '最后一页'
+
+
+def test_matches_do_not_require_network_and_isolate_unreadable_files(client):
+    c = client
+    doc = add(c, 'école.txt', '内容 %_ RÉSUMÉ\n' + '表达'*1200 + '附录')
+    add(c, 'file.txt', '开头只有 %X 符号')
+    bad = add(c, '不可读.docx', 'broken')
+    image = add(c, '图片.png')
+    link = c.post('/api/files/links', json={'url':'https://example.org/résumé','title':'标题'}).json()
+    result = find(c, ' résumé，%_；Résumé ')
+    assert result['terms'] == ['résumé','%_']
+    assert [h['file_id'] for h in result['hits']] == [doc['id']]
+    assert {e['name'] for e in result['errors']} == {bad['original_name'],image['original_name'],link['original_name']}
+    assert len(find(c, '附录')['hits']) == 1
+    assert len(page(c, kind='attention')['items']) == 1
+    for term in (' ，；', '1 2 3 4 5 6 7 8 9', 'x'*201):
+        assert c.post('/api/materials/search',json={'query':term}).status_code == 422
+    assert c.post('/api/materials/search',json={'query':'内容','project_id':999}).status_code == 404
+    assert c.post('/api/materials/search',json={'query':'内容','file_id':999}).status_code == 404
+
+
+def test_unchanged_documents_have_no_writes_and_two_queries_per_batch(client):
+    c = client
+    file = add(c, '文档.txt')
+    for i in range(8):
+        add(c, f'其他{i}.md')
+    before = find(c)
+    with c.app.state.session_factory() as db:
+        engine = db.get_bind()
+    queries = []
+
+    def count(_conn, _cursor, statement, *_):
+        if 'material_' in statement or 'library_files' in statement:
+            queries.append(statement.split()[0])
+
+    event.listen(engine, 'before_cursor_execute', count)
+    assert find(c) == before
+    assert queries == ['SELECT', 'SELECT']
+    queries.clear()
+    c.get(f'/api/materials/{file["id"]}').raise_for_status()
+    assert queries == ['SELECT', 'SELECT']
+    event.remove(engine, 'before_cursor_execute', count)
+
+
+def test_revision_and_original_download_survive_notes_and_reject_stale_cache(client):
+    from zhishi.adapters.parsers import doc_from_markdown
+
+    c = client
+    file = add(c, '稿件 📝.txt', '旧版本的核对内容')
+    fid = file['id']
+    route = f'/api/files/{fid}'
+    read = f'/api/materials/{fid}'
+    hit = find(c)['hits'][0]
+    assert c.patch(route, json={'notes':'新备注','previous':''}).status_code == 200
+    assert c.patch(route, json={'notes':'过期','previous':''}).status_code == 409
+    assert c.get(route).json()['notes'] == '新备注'
+    assert c.patch(route, json={}).status_code == 422
+    assert c.get(read).json()['document']['revision'] == hit['revision']
+    with c.app.state.session_factory() as db:
+        # Like a page being added by the OCR worker.
+        db.get(LibraryFile, fid).extracted_text = doc_from_markdown('text', '最新内容').to_json()
+        db.commit()
+        assert db.get(MaterialIndex, fid) is None
+    assert c.get(read, params={'revision':hit['revision']}).status_code == 409
+    assert find(c, '旧版本')['hits'] == []
+    assert find(c, '最新内容')['hits'][0]['revision'] != hit['revision']
+    out = c.post(route+'/download')
+    assert out.content.decode() == '旧版本的核对内容'
+    assert file['original_name'] in unquote(out.headers['content-disposition'])
+    assert out.headers['content-type'] == 'application/octet-stream'
+    c.delete(route).raise_for_status()
+    assert find(c, '最新内容')['hits'] == []
+    assert c.post(route+'/download').status_code == 404
+    assert c.post(route+'/restore').json()['notes'] == '新备注'
+    assert c.post(route+'/download').content == out.content
+    c.post(route+'/reparse').raise_for_status()
+    assert find(c)['hits'][0]['revision'] == hit['revision']
+
+
+def test_file_filters_paging_and_urls(client):
+    c = client
+    ids = [add(c, f'f{i}.txt', 'data', '跨月联席会议' if i == 3 else '')['id'] for i in range(8)]
+    named = add(c, '100%_计划.md', '字'*100)
+    media = add(c, '海报.jpg')
+    params = {'url':'https://example.org/École','title':'项目首页','notes':'RÉSUMÉ'}
+    link = c.post('/api/files/links',json=params).raise_for_status().json()
+    assert c.post('/api/files/links',json=params).status_code == 422
+    assert c.post('/api/files/links',json={**params,'url':'http://'}).status_code == 422
+    assert c.post(f'/api/files/{link["id"]}/download').status_code == 400
+    for term, ident in [('100%_', named['id']), ('联席会议', ids[3]), ('résumé', link['id']), ('/école',link['id'])]:
+        assert [f['id'] for f in c.get('/api/files',params={'q':term}).json()] == [ident]
+        result = c.post('/api/search',json={'query':term,'scope':'file'}).json()[0]
+        assert result['total'] == 1 and result['items'][0]['id'] == ident
+        assert page(c, query=term)['items'][0]['id'] == ident
+    assert page(c, kind='document')['total'] == 9
+    assert page(c, kind='media')['items'] == [media]
+    assert page(c, kind='link')['items'] == [link]
+    assert page(c, order='size')['items'][0] == named
+    assert page(c, order='name')['items'][0] == named
+    result = page(c, locate=ids[1], limit=4)
+    assert result['offset'] == 8 and result['total'] == 11
+    assert [f['id'] for f in result['items']] == ids[:3][::-1]
+    assert page(c, offset=400, limit=4) == result
+    assert page(c, query='没有匹配项', limit=4, offset=400) == {'items':[], 'total':0, 'offset':0}
+    c.delete(f'/api/files/{link["id"]}').raise_for_status()
+    assert '回收站' in c.post('/api/files/links',json=params).json()['detail']
