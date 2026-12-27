@@ -23,6 +23,8 @@ let mainWindow = null
 let widget = null
 let desktopSettings = null
 let desktopUpdates = null
+let desktopBackup = null
+let dataSets = null
 let tray = null
 let backend = null
 let backendPort = 0
@@ -266,7 +268,7 @@ function createWindow() {
     height: 800,
     minWidth: 960,
     minHeight: 640,
-    title: APP_NAME,
+    title: dataSets.active === 'original' ? APP_NAME : APP_NAME + ' · ' + dataSets.active,
     icon: path.join(__dirname, 'assets', 'icon.png'),
     autoHideMenuBar: true,
     show: false,
@@ -312,7 +314,7 @@ function createTray() {
     icon = nativeImage.createEmpty()
   }
   tray = new Tray(icon)
-  tray.setToolTip(APP_NAME)
+  tray.setToolTip(dataSets.active === 'original' ? APP_NAME : APP_NAME + ' · ' + dataSets.active)
   updateTrayMenu()
   tray.on('click', showMainWindow)
   console.log('[shell] 托盘已创建')
@@ -403,7 +405,7 @@ function stopNotifyPolling() {
 }
 
 // ---------- 优雅退出 ----------
-// 先 POST /shutdown（2s 超时）让后端备份落盘，等其自行退出；超时兜底 kill，最后 app.quit。
+// 先 POST /shutdown（2s 超时）让后端落盘，等其自行退出；超时兜底 kill，最后 app.quit。
 // 托盘「退出」与 before-quit（系统关机等）统一走此路径。
 // opts.quit=false：自检和更新等待后端退出，再销毁窗口，暂不退出主进程，
 // 留给调用方做 OS 级断言后显式退出，保证退出码语义确定。
@@ -431,7 +433,7 @@ async function stopBackendForShutdown(child, port) {
     console.log('[shell] 后端未在超时内退出，强杀兜底')
     try { child.kill() } catch (error) { if (!exited) throw error }
     if (!exited && !await waitForExit()) {
-      throw new Error('后端进程尚未退出，已停止安装，请关闭知时后重试。')
+      throw new Error('后端进程尚未退出，请关闭知时后重试。')
     }
   } finally { child.removeListener('exit', onExit) }
 }
@@ -448,6 +450,7 @@ async function shutdownAndQuit(opts = {}) {
       // Keep the UI available to report a failed shutdown instead of leaving
       // an invisible old process behind when installation must be cancelled.
       stopNotifyPolling()
+      if (desktopBackup) { desktopBackup.dispose(); desktopBackup = null }
       if (desktopSettings) { desktopSettings.dispose(); desktopSettings = null }
       if (widget) { widget.dispose(); widget = null }
       if (tray) { tray.destroy(); tray = null }
@@ -609,6 +612,18 @@ async function runSmoke() {
     try { await require('./settings-selftest').run({ mainWindow, widget, getJson }) }
     catch (e) { return smokeFail('设置', e.message) }
   }
+  if (process.argv.includes('--backup-selftest')) {
+    try {
+      const restarting = await require('./backup-selftest').run({
+        mainWindow, widget, dialog, getJson, request: widgetRequest, sets: dataSets,
+      })
+      if (restarting) return
+      smokePass('备份', '原库和恢复副本重启、分别写入、切换、草稿和附件回读均通过')
+    } catch (e) {
+      console.error(e.stack)
+      return smokeFail('备份', e.message)
+    }
+  }
 
   // ④ 触发 close：应被拦截并隐藏到托盘，窗口不销毁、app 进程仍存活
   mainWindow.close()
@@ -678,7 +693,17 @@ async function runWidgetSmoke() {
 if (gotLock) {
   app.whenReady().then(async () => {
     app.setAppUserModelId(APP_ID)
-    dataRoot = resolveDataRoot()
+    dataSets = require('./desktop-backup').dataSets(resolveDataRoot())
+    dataRoot = dataSets.root
+    if (dataSets.missing) {
+      const choice = await dialog.showMessageBox({
+        type: 'warning', title: APP_NAME, message: '找不到上次使用的恢复副本',
+        detail: '请检查数据目录，或先打开原始数据，在「设置 → 备份与恢复」中选择备份。原来的副本不会被改动。',
+        buttons: ['打开原始数据', '退出'], defaultId: 1, cancelId: 1,
+      })
+      if (choice.response !== 0) return app.exit(1)
+      dataSets.select('original')
+    }
     diagnosticEvent = require('./diagnostics').createDiagnostics(dataRoot, app.getVersion())
     diagnosticEvent('startup')
     let port
@@ -707,6 +732,7 @@ if (gotLock) {
     desktopUpdates = require('./desktop-updates').createDesktopUpdates({
       updater: require('electron-updater').autoUpdater, ipcMain: require('electron').ipcMain, app,
       getWindows: () => [mainWindow, widget?.getWindow()], baseUrl: `http://127.0.0.1:${backendPort}`,
+      dataBusy: () => !!desktopBackup?.busy(),
       installUpdate: () => require('./update-install').installWithLaunchGuard(require('electron-updater').autoUpdater, app),
       diagnosticEvent, request: widgetRequest, shutdown: shutdownAndQuit, openReleases: url => shell.openExternal(url),
       onInstallFailure: message => {
@@ -722,6 +748,15 @@ if (gotLock) {
           body: '点击查看新版并一键下载安装。', icon: path.join(__dirname, 'assets', 'icon.png') })
         toast.on('click', () => showMainWindow('/settings?section=desktop'))
         toast.show()
+      },
+    })
+    desktopBackup = require('./desktop-backup').createDesktopBackup({
+      sets: dataSets, ipcMain: require('electron').ipcMain, dialog, shell, guard: desktopSettings.guard,
+      getWindow: () => mainWindow, exe: backendExePath(), updates: desktopUpdates, request: widgetRequest,
+      restart: async () => {
+        await shutdownAndQuit({ quit: false })
+        app.relaunch()
+        app.quit()
       },
     })
     updateTrayMenu()

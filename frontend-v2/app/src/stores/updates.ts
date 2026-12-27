@@ -27,15 +27,15 @@ export const useUpdatesStore = defineStore('updates', {
       bridge.onChanged(state => { this.state = state })
       bridge.onPrepare(async () => {
         const conversation = useConversationStore(), run = useRunStore()
-        if (run.hasLiveStream() || conversation.sending || conversation.uploading || conversation.pendingUploads) throw new Error('消息或附件仍在处理，请完成后再安装。')
+        if (run.hasLiveStream() || conversation.sending || conversation.uploading || conversation.pendingUploads) throw new Error('消息或附件仍在处理，请完成后重试。')
         const deadline = Date.now() + 8000
         const journal = useJournalStore()
         await journal.flushDraft()
         const unsaved = Object.keys(journal.draftStatus)
-        if (unsaved.length) throw new Error(`${unsaved[0]} 的日记草稿还没保存，请在日记中重试后再安装。`)
+        if (unsaved.length) throw new Error(`${unsaved[0]} 的日记草稿还没保存，请先回到日记重试。`)
         if (!conversation.initialized && !conversation.initializing) await conversation.initialize()
         while (conversation.initializing && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 25))
-        if (!conversation.initialized) throw new Error('会话尚未恢复，暂时不能安装更新。')
+        if (!conversation.initialized) throw new Error('会话尚未恢复，请稍后重试。')
         conversation.rememberDraft()
         conversation.workspaceDirty = true
         while (Date.now() < deadline) {

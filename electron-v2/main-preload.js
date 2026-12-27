@@ -1,5 +1,14 @@
 const { contextBridge, ipcRenderer } = require('electron')
 
+contextBridge.exposeInMainWorld('zhishiBackup', {
+  state: () => ipcRenderer.invoke('backup:state'),
+  create: () => ipcRenderer.invoke('backup:create'),
+  restore: () => ipcRenderer.invoke('backup:restore'),
+  reveal: () => ipcRenderer.invoke('backup:reveal'),
+  folder: () => ipcRenderer.invoke('backup:folder'),
+  switchData: id => ipcRenderer.invoke('backup:switch', id),
+})
+
 contextBridge.exposeInMainWorld('zhishiUpdates', {
   state: () => ipcRenderer.invoke('updates:state'),
   check: () => ipcRenderer.invoke('updates:check'),

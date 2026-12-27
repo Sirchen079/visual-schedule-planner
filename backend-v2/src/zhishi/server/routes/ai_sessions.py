@@ -223,7 +223,7 @@ def rename_conversation(cid: int, body: ConversationTitleIn, db: Database):
 @router.post('/runtime/update-prepare')
 def prepare_desktop_update(request: Request) -> dict[str, bool]:
     if request.app.state.active_runs:
-        raise HTTPException(409, '还有 AI 任务正在运行。完成或停止后，点击“安装并重启”。')
+        raise HTTPException(409, '还有 AI 任务正在运行，请等任务完成或停止后重试。')
     request.app.state.update_preparing = True
     return {'ok': True}
 

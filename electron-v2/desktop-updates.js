@@ -12,6 +12,7 @@ function newerVersion(candidate, current) {
 }
 
 function createDesktopUpdates({ updater, ipcMain, app, getWindows, baseUrl, request,
+  dataBusy = () => false,
   shutdown, openReleases, diagnosticEvent = () => {}, notify = () => {}, onInstallFailure = () => {}, enabled = app.isPackaged,
   installUpdate = () => updater.quitAndInstall(false, true),
   prepareTimeout = 10000, startDelay = 20000, interval = 6 * 60 * 60 * 1000 }) {
@@ -104,6 +105,10 @@ function createDesktopUpdates({ updater, ipcMain, app, getWindows, baseUrl, requ
   async function install() {
     if (installPending) return installPending
     if (state.status !== 'downloaded' || !enabled || disposed) return snapshot()
+    if (dataBusy()) {
+      publish({ error: '正在处理备份，请完成后再安装。' })
+      return snapshot()
+    }
     installPending = (async () => {
       let locked = false
       try {
@@ -157,7 +162,7 @@ function createDesktopUpdates({ updater, ipcMain, app, getWindows, baseUrl, requ
     repeatTimer = setInterval(() => { void check() }, interval)
     startupTimer.unref?.(); repeatTimer.unref?.()
   }
-  return { snapshot, check, downloadAndInstall, install, dispose() {
+  return { snapshot, check, downloadAndInstall, install, prepareWindows, dispose() {
     disposed = true
     clearTimeout(startupTimer); clearInterval(repeatTimer)
     for (const channel of CHANNELS) ipcMain.removeHandler(channel)

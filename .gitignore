@@ -23,6 +23,10 @@ dev-data/
 attachments/
 backup/
 backups/
+知时备份-*.zip
+恢复副本-*/
+current-data.txt
+last-backup.json
 logs/
 *.db
 *.db-*

@@ -32,6 +32,30 @@ function fixture(options = {}) {
   return { service, updater, ipc, handlers, calls, invoke, windows }
 }
 
+test('backup preparation flushes main and widget drafts even with the updater disabled', async () => {
+  const f = fixture({ enabled: false })
+  try {
+    await f.service.prepareWindows()
+    assert.deepEqual(f.calls, ['flush1', 'flush2'])
+  } finally { f.service.dispose() }
+})
+
+test('in-progress backup defers installation and allows retry without downloading again', async () => {
+  let busy = true
+  const f = fixture({ dataBusy: () => busy })
+  try {
+    await f.service.check()
+    await f.service.downloadAndInstall()
+    assert.equal(f.service.snapshot().status, 'downloaded')
+    assert.match(f.service.snapshot().error, /备份/)
+    assert(!f.calls.includes('shutdown'))
+    busy = false
+    await f.service.install()
+    assert.equal(f.calls.filter(action => action === 'download').length, 1)
+    assert(f.calls.includes('shutdown'))
+  } finally { f.service.dispose() }
+})
+
 test('only stable newer versions are offered', () => {
   assert(newerVersion('2.16.0', '2.15.0'))
   for (const value of ['2.15.0', '2.14.9', '2.16.0-beta.1', '<script>', 'v2.16.0']) assert(!newerVersion(value, '2.15.0'))

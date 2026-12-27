@@ -40,7 +40,7 @@ function createDesktopSettings({ ipcMain, getMainWindow, widget, baseUrl, stateD
     return result.canceled || !result.filePaths.length ? null : result.filePaths[0]
   })
   const unsubscribe = widget.onChange(broadcast)
-  return { snapshot, dispose() {
+  return { snapshot, guard, dispose() {
     unsubscribe()
     ipcMain.removeHandler('desktop:preferences')
     ipcMain.removeHandler('desktop:update-preferences')

@@ -26,6 +26,8 @@
     "files": [
       "main.js",
       "main-preload.js",
+      "desktop-backup.js",
+      "backup-selftest.js",
       "desktop-settings.js",
       "desktop-updates.js",
       "update-install.js",
