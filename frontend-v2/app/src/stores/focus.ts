@@ -1,232 +1,249 @@
-/**
- * 番茄钟 store：当前计时 + 本地秒针 + 今日累计。
- * - current：GET /api/focus/current（壳层挂载 init 一次，页面刷新后恢复进行中的计时）。
- * - 秒针本地推算：elapsed = now - started_at（本地 naive ISO，Date 解析即本地时间），
- *   1s interval 只更新 now 驱动重渲，绝不拿后端轮询当秒针；页面隐藏后 interval 被浏览器
- *   节流也无碍——恢复可见的第一个 tick 由 started_at 重算，自动校正。
- * - 防漂移：进行中每 45s 对账一次 /current（计时可能被其它端 stop/顶替），以远端为准落定。
- * - todayMinutes：GET /api/focus/stats?days=1 的 total_minutes；start/stop 成功后刷新。
- * - logs：GET /api/focus/logs?days=1 的今日记录（「记录」面板打开时才拉），按 started_at 倒序；
- *   removeLog 删除单条后出列并复用 stats 刷新路径校准今日累计；stop 成功后若已加载过则顺带刷新。
- */
+/** 全局计时器。每秒按本地起点和暂停区间重算，校时及跨窗同步复用 /current。 */
 import { defineStore } from 'pinia'
 import {
-  deleteFocusLog,
-  getCurrentFocus,
-  getFocusStats,
-  listFocusLogs,
-  startFocus,
-  stopFocus,
-  type FocusKind,
-  type FocusLog,
+  deleteFocusLog, getCurrentFocus, getFocusStats, listFocusLogs, pauseFocus, saveFocusLog,
+  startFocus, stopFocus, type FocusInput, type FocusKind, type FocusLog,
 } from '../api/focus'
+import { HttpError } from '../api/http'
 
-/** 本地秒针间隔（毫秒） */
 export const FOCUS_TICK_MS = 1_000
-/** 每 N 个秒针对账一次 /current（45s，落在约定的 30~60s 区间） */
 export const FOCUS_RECONCILE_TICKS = 45
 
-interface FocusState {
-  current: FocusLog | null
-  todayMinutes: number
-  /** 今日记录（logs 面板数据；null = 尚未加载过） */
-  logs: FocusLog[] | null
-  logsLoading: boolean
-  logsError: string | null
-  /** 单条删除失败提示（409 仍在进行中 / 其它异常） */
-  logActionError: string | null
-  /** 本地秒针基准（tick 更新，驱动 mm:ss 重算） */
-  now: number
-  starting: boolean
-  stopping: boolean
-  error: string | null
+/** 后端按本机墙上时间记录，不把相邻两天的夏令时切换计入时长。 */
+function localStamp(ms: number) {
+  return ms - new Date(ms).getTimezoneOffset() * 60_000
 }
 
-/** 由 started_at 推算已进行秒数（纯函数，单测用） */
+function wallTime(iso: string) {
+  return iso.endsWith('Z') ? localStamp(Date.parse(iso)) : Date.parse(iso + 'Z')
+}
+
 export function elapsedSecondsOf(log: FocusLog | null, nowMs: number): number {
   if (!log) return 0
-  const started = new Date(log.started_at).getTime()
-  if (Number.isNaN(started)) return 0
-  return Math.max(0, Math.floor((nowMs - started) / 1000))
+  const start = wallTime(log.started_at)
+  if (Number.isNaN(start)) return 0
+  const end = log.ended_at ? wallTime(log.ended_at) : localStamp(nowMs)
+  let elapsed = end - start
+  for (const pause of log.pauses ?? []) {
+    const left = Math.max(start, wallTime(pause.started_at))
+    const right = pause.ended_at ? Math.min(end, wallTime(pause.ended_at)) : end
+    elapsed -= Math.max(0, right - left)
+  }
+  return Math.max(0, Math.floor(elapsed / 1000))
 }
 
-/** 秒数 → mm:ss（满 1h 进位为 h:mm:ss；纯函数，单测用） */
 export function formatElapsed(totalSeconds: number): string {
   const s = Math.max(0, Math.floor(totalSeconds))
   const h = Math.floor(s / 3600)
-  const m = Math.floor((s % 3600) / 60)
+  const mm = String(Math.floor((s % 3600) / 60)).padStart(2, '0')
   const ss = String(s % 60).padStart(2, '0')
-  const mm = String(m).padStart(2, '0')
   return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`
 }
 
-// 模块级定时器句柄与防漂移护栏：不进响应式状态（同 run.ts 的 activeAbort 惯例）
+function message(e: unknown, fallback: string) {
+  return e instanceof Error ? e.message : fallback
+}
+
 let tickTimer: ReturnType<typeof setInterval> | null = null
 let tickCount = 0
-/** 最近一次本端 stop 的时刻：对账结果若在其后瞬间到达，可能是 stop 前的旧态，拒绝采纳 */
-let lastStopAt = 0
 
 export const useFocusStore = defineStore('focus', {
-  state: (): FocusState => ({
-    current: null,
+  state: () => ({
+    current: null as FocusLog | null,
     todayMinutes: 0,
-    logs: null,
+    logs: null as FocusLog[] | null,
     logsLoading: false,
-    logsError: null,
-    logActionError: null,
+    logsError: null as string | null,
+    logActionError: null as string | null,
+    logsDays: 1,
+    logsThrough: undefined as string | undefined,
+    logsRequest: 0,
     now: Date.now(),
     starting: false,
     stopping: false,
-    error: null,
+    pausing: false,
+    error: null as string | null,
+    currentRequest: 0,
+    statsRequest: 0,
+    revision: 0,
   }),
 
   getters: {
-    isRunning(state): boolean {
-      return state.current !== null
+    isRunning: state => state.current !== null,
+    isBreak: state => state.current?.kind === 'break',
+    isPaused: state => {
+      const items = state.current?.pauses
+      return items?.[items.length - 1]?.ended_at === null
     },
-    isBreak(state): boolean {
-      return state.current?.kind === 'break'
-    },
-    elapsedSeconds(state): number {
-      return elapsedSecondsOf(state.current, state.now)
-    },
-    elapsedLabel(): string {
-      return formatElapsed(this.elapsedSeconds)
-    },
+    busy: state => state.starting || state.stopping || state.pausing,
+    elapsedSeconds: state => elapsedSecondsOf(state.current, state.now),
+    elapsedLabel(): string { return formatElapsed(this.elapsedSeconds) },
   },
 
   actions: {
-    /** 壳层挂载时初始化：恢复进行中的计时 + 拉今日累计（幂等，重复调用只重拉数据）。 */
-    async init(): Promise<void> {
-      await this.reconcile()
-      await this.refreshToday()
+    async init() {
+      await Promise.all([this.reconcile(false), this.refreshToday()])
     },
-
-    /** 壳层卸载时清理秒针 interval（幂等，绝不泄漏）。 */
-    dispose(): void {
+    async syncFromTools() {
+      await Promise.all([this.reconcile(false), this.refreshHistory()])
+    },
+    dispose() {
+      this.currentRequest++
       this.stopTick()
     },
 
-    /** 拉今日累计（days=1 的 total_minutes）。 */
-    async refreshToday(): Promise<void> {
+    async refreshToday() {
+      const request = ++this.statsRequest
       try {
         const stats = await getFocusStats(1)
-        this.todayMinutes = stats.total_minutes
+        if (request === this.statsRequest) this.todayMinutes = stats.total_minutes
       } catch (e) {
-        this.error = e instanceof Error ? e.message : '专注统计加载失败'
+        if (request === this.statsRequest) this.error = message(e, '专注统计加载失败')
       }
     },
 
-    /** 拉今日记录（days=1），按 started_at 倒序落定（最新在最上）。 */
-    async loadLogs(): Promise<void> {
+    async loadLogs(days = 1, through?: string): Promise<void> {
+      const request = ++this.logsRequest
+      if (this.logsDays !== days || this.logsThrough !== through) this.logs = null
+      this.logsDays = days
+      this.logsThrough = through
       this.logsLoading = true
-      this.logsError = null
+      this.logsError = this.logActionError = null
       try {
-        const logs = await listFocusLogs(1)
-        this.logs = [...logs].sort((a, b) => (a.started_at < b.started_at ? 1 : a.started_at > b.started_at ? -1 : 0))
+        const rows = await listFocusLogs(days, undefined, through)
+        if (request !== this.logsRequest) return
+        this.logs = [...rows].sort((a, b) => b.started_at.localeCompare(a.started_at) || b.id - a.id)
       } catch (e) {
-        this.logsError = e instanceof Error ? e.message : '今日记录加载失败'
+        if (request === this.logsRequest) this.logsError = message(e, '计时记录加载失败')
       } finally {
-        this.logsLoading = false
+        if (request === this.logsRequest) this.logsLoading = false
       }
     },
-
-    /**
-     * 删除一条今日记录：成功后出列并刷新今日累计（删记录会改今日累计，复用 stats 路径）；
-     * 409（该条仍在进行中）或其它异常 → logActionError 并保留该条，返回 false。
-     */
+    closeLogs() {
+      this.logsRequest++
+      this.logsLoading = false
+      this.logs = null
+      this.logsThrough = undefined
+      this.logsDays = 1
+      this.logsError = this.logActionError = null
+    },
     async removeLog(id: number): Promise<boolean> {
       this.logActionError = null
       try {
         await deleteFocusLog(id)
-        if (this.logs !== null) this.logs = this.logs.filter((log) => log.id !== id)
+        if (this.logs) this.logs = this.logs.filter(log => log.id !== id)
+        this.revision++
         await this.refreshToday()
         return true
-      } catch {
-        this.logActionError = '该计时仍在进行中或删除失败'
+      } catch (e) {
+        this.logActionError = message(e, '删除失败，请重试。')
         return false
       }
     },
+    async saveLog(data: FocusInput, id?: number): Promise<FocusLog | null> {
+      this.logActionError = null
+      try {
+        const saved = await saveFocusLog(data, id)
+        this.revision++
+        await this.refreshToday()
+        return saved
+      } catch (e) {
+        this.logActionError = message(e, '记录保存失败，请重试。')
+        return null
+      }
+    },
+    setCurrent(log: FocusLog | null) {
+      this.current = log
+      this.now = Date.now()
+      if (log) this.startTick()
+      else this.stopTick()
+    },
+    async refreshHistory() {
+      this.revision++
+      await Promise.all([this.refreshToday(), this.logs || this.logsLoading
+        ? this.loadLogs(this.logsDays, this.logsThrough) : null])
+    },
 
-    /**
-     * 与服务端对账 /current：null → 落定空；log → 采纳（id 相同也整体替换，
-     * 让服务端的 task_title/kind 修正可见）。stop 后瞬间的旧态拒绝采纳。
-     */
-    async reconcile(): Promise<void> {
+    /** 只有最近一次读取可采纳。开始、暂停或结束会作废先发后到的旧读数。 */
+    async reconcile(refresh = true) {
+      if (this.busy) return
+      const request = ++this.currentRequest
       try {
         const remote = await getCurrentFocus()
-        if (Date.now() - lastStopAt < 5_000 && remote !== null) return
-        const vanished = this.current !== null && remote === null
-        this.current = remote
-        if (remote !== null) {
-          this.now = Date.now()
-          this.startTick()
-        } else {
-          this.stopTick()
-          if (vanished) await this.refreshToday() // 计时被其它端结束：今日累计同步校准
-        }
+        if (request !== this.currentRequest) return
+        const changed = this.current?.id !== remote?.id
+        this.setCurrent(remote)
+        if (refresh && changed) await this.refreshHistory()
       } catch {
-        // 对账失败忽略：下一轮再试；本地秒针不受影响
+        // 网络不可用时仍保留当前秒针。
       }
     },
 
-    /**
-     * 开始一段计时（已在进行中时忽略——UI 只在空闲态露出开始表单）。
-     * 成功即置 current、起秒针并刷新今日累计。
-     */
-    async start(kind: FocusKind, taskTitle = ''): Promise<void> {
-      if (this.current !== null || this.starting) return
+    async start(kind: FocusKind, taskTitle = '', taskId?: number) {
+      if (this.current || this.busy) return
       this.starting = true
+      this.currentRequest++
       this.error = null
       try {
-        const log = await startFocus({ kind, task_title: taskTitle })
-        this.current = log
-        this.now = Date.now()
-        this.startTick()
+        const log = await startFocus({ kind, task_title: taskTitle, task_id: taskId })
+        this.setCurrent(log)
         await this.refreshToday()
       } catch (e) {
-        this.error = e instanceof Error ? e.message : '专注启动失败'
+        this.error = message(e, '计时启动失败')
       } finally {
         this.starting = false
       }
     },
-
-    /** 结束当前计时（缺省停 current，后端幂等）；无论返回什么都落定空并刷新今日累计。 */
-    async stop(): Promise<void> {
-      if (this.current === null || this.stopping) return
-      this.stopping = true
+    async setPaused(paused: boolean) {
+      const log = this.current
+      if (!log || this.busy || paused === this.isPaused) return
+      this.pausing = true
+      this.currentRequest++
       this.error = null
-      lastStopAt = Date.now()
+      let changed = false
       try {
-        await stopFocus()
+        this.setCurrent(await pauseFocus(log.id, paused))
       } catch (e) {
-        this.error = e instanceof Error ? e.message : '结束计时失败'
+        this.error = message(e, paused ? '暂停失败，请重试。' : '继续计时失败，请重试。')
+        changed = e instanceof HttpError && e.status === 409
       } finally {
-        this.current = null
-        this.stopping = false
-        this.stopTick()
+        this.pausing = false
       }
-      await this.refreshToday()
-      // 新结账的记录应立即出现在「记录」面板：仅当日志已加载过才顺带刷新（不主动拉）
-      if (!this.error && this.logs !== null) await this.loadLogs()
+      if (changed) await this.reconcile()
+    },
+    async stop() {
+      const log = this.current
+      if (!log || this.busy) return
+      this.stopping = true
+      this.currentRequest++
+      this.error = null
+      let changed = false
+      try {
+        const result = await stopFocus(log.id)
+        changed = 'stopped' in result
+        if (!changed) this.setCurrent(null)
+      } catch (e) {
+        // 未收到成功回执时保留计时与重试入口。
+        this.error = message(e, '结束计时失败，请重试。')
+        return
+      } finally {
+        this.stopping = false
+      }
+      if (changed) await this.reconcile()
+      else await this.refreshHistory()
     },
 
-    /** 秒针：进行中才跑；每 45 tick 顺带对账一次（单一定时器，便于清理）。 */
-    startTick(): void {
+    startTick() {
       if (tickTimer !== null) return
       tickCount = 0
       tickTimer = setInterval(() => {
-        this.now = Date.now()
-        tickCount += 1
-        if (tickCount % FOCUS_RECONCILE_TICKS === 0) void this.reconcile()
+        if (!this.isPaused) this.now = Date.now()
+        if (++tickCount % FOCUS_RECONCILE_TICKS === 0) void this.reconcile()
       }, FOCUS_TICK_MS)
     },
-
-    stopTick(): void {
-      if (tickTimer !== null) {
-        clearInterval(tickTimer)
-        tickTimer = null
-      }
+    stopTick() {
+      if (tickTimer !== null) clearInterval(tickTimer)
+      tickTimer = null
     },
   },
 })

@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { getTask, updateTask, type Task } from '../../api/tasks'
 import { getTaskEntries, type ScheduleEntry } from '../../api/schedule'
 import { useLocalClock } from '../../stores/clock'
+import { useFocusStore } from '../../stores/focus'
 import { useScheduleStore } from '../../stores/schedule'
 import { useTasksStore } from '../../stores/tasks'
 import { planTime } from '../../utils/taskSchedule'
@@ -19,6 +20,8 @@ const emit = defineEmits<{ close: []; scheduled: [entry: ScheduleEntry] }>()
 const schedule = useScheduleStore()
 const tasks = useTasksStore()
 const clock = useLocalClock()
+const focus = useFocusStore()
+const focusMinutes = ref(0)
 const task = ref<Task | null>(null)
 const entries = ref<ScheduleEntry[]>([])
 const loading = ref(false)
@@ -43,7 +46,7 @@ const successor = computed(() => task.value?.next_task_id ? tasks.items?.find(t 
 watch(() => task.value?.next_task_id, id => {
   if (id && !successor.value && !tasks.loading) void tasks.load()
 })
-const busy = computed(() => saving.value || editingStep.value)
+const busy = computed(() => saving.value || editingStep.value || focus.starting)
 const occurrence = computed(() => later.value.length ? null : props.occurrenceDate)
 const selectedDay = computed(() => occurrence.value || clock.today)
 const availableDay = computed(() => {
@@ -93,7 +96,10 @@ async function load() {
   loading.value = true
   const [result, plans] = await Promise.allSettled([getTask(id), getTaskEntries(id)])
   if (token !== revision) return
-  if (result.status === 'fulfilled') task.value = result.value
+  if (result.status === 'fulfilled') {
+    task.value = result.value
+    focusMinutes.value = result.value.focus_minutes
+  }
   else error.value = result.reason instanceof Error ? result.reason.message : '任务详情加载失败'
   if (plans.status === 'fulfilled') entries.value = plans.value
   else entriesError.value = '没有读到排期，请重试。'
@@ -107,6 +113,15 @@ onBeforeUnmount(() => { revision++ })
 function taskSaved(updated: Task) {
   task.value = updated
   detail('任务已保存。')
+}
+async function beginFocus() {
+  const current = task.value
+  if (!current || busy.value || focus.isRunning) return
+  clearFeedback()
+  await focus.start('focus', current.title, current.id)
+  if (currentId.value !== current.id) return
+  if (focus.current?.task_id === current.id) emit('close')
+  else actionError.value = focus.error || '计时没有开始，请重试。'
 }
 async function refreshTask(changeStatus: boolean) {
   if (!task.value || saving.value) return
@@ -154,6 +169,7 @@ function close() {
           <span class="status">{{ statusLabel }}</span>
           <span>{{ { high:'高',medium:'中',low:'低' }[task.priority] }}优先级</span>
           <span v-if="task.estimated_minutes">预计 {{ task.estimated_minutes }} 分钟</span>
+          <span v-if="focusMinutes">已专注 {{ focusMinutes }} 分钟</span>
           <span v-for="tag in task.tags" :key="tag">{{ tag }}</span>
         </div>
         <dl v-if="task.start_date || task.due_date || recurrence || task.remind_offsets.length" class="dates">
@@ -169,6 +185,12 @@ function close() {
         <div class="task-actions">
           <button class="action" data-initial-focus :disabled="busy" @click="clearFeedback(); mode = 'edit'">编辑任务</button>
           <button class="action" :disabled="busy" @click="refreshTask(true)">{{ task.status === 'done' ? '标记为待办' : '标记为完成' }}</button>
+          <button v-if="!focus.isRunning && task.status !== 'done'" class="action" :disabled="busy" @click="beginFocus">
+            <AppIcon name="timer" :size="14" />{{ focus.starting ? '正在开始…' : '开始专注' }}
+          </button>
+          <span v-else-if="focus.current?.task_id === task.id" class="focus-time">
+            {{ focus.isPaused ? '计时已暂停' : '正在计时' }} · {{ focus.elapsedLabel }}
+          </span>
         </div>
         <div v-if="actionError" role="alert" class="feedback">{{ actionError }} <button @click="load">重新加载</button></div>
         <p v-if="notice" role="status" class="feedback">{{ notice }}</p>
@@ -210,6 +232,7 @@ h2 { font:600 24px/1.4 var(--serif); margin:0 0 12px; }
 .task-meta,.task-actions,.section-head { display:flex; gap:8px 12px; align-items:center; flex-wrap:wrap; }
 .task-meta { font-size:12px; color:var(--paper-ink-3); }
 .status { padding:3px 8px; background:var(--paper-tint); border:1px solid var(--paper-line); border-radius:7px; color:var(--paper-accent-text); }
+.focus-time { font: 12px var(--mono); color:var(--paper-accent-text); }
 .dates { display:grid; grid-template-columns:44px 1fr; gap:6px; font-size:13px; margin:16px 0; }
 dt,.muted,.deadline { color:var(--paper-ink-3); }
 dd { margin:0; font-family:var(--mono); }

@@ -35,7 +35,7 @@ const dayKey = computed(() => {
 })
 const welcomeKey = computed(() => `${dayKey.value}-${WELCOME_LINES.findIndex(([from, to]) => hour.value >= from && hour.value < to)}`)
 const restReady = computed(() =>
-  focus.isRunning && focus.current?.kind !== 'break' && focus.elapsedSeconds >= 90 * 60,
+  focus.isRunning && !focus.isPaused && focus.current?.kind !== 'break' && focus.elapsedSeconds >= 90 * 60,
 )
 const activeKind = computed<NoticeKind>(() => (restReady.value ? 'rest' : 'welcome'))
 const visible = computed(() => {
@@ -65,6 +65,7 @@ async function startBreak(): Promise<void> {
   try {
     await focus.stop()
     if (focus.error) { actionError.value = focus.error; return }
+    if (focus.isRunning) return
     await focus.start('break', '短暂休息')
     if (focus.error) { actionError.value = focus.error; return }
     dismissedWelcome.value = welcomeKey.value

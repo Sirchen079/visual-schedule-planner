@@ -176,7 +176,7 @@ describe('今日任务', () => {
   it('创建后显示任务名称，可直接查看任务和安排时间', async () => {
     vi.spyOn(useScheduleStore(), 'loadToday').mockResolvedValue()
     vi.spyOn(useTasksStore(), 'create').mockResolvedValue(task)
-    vi.spyOn(taskApi, 'getTask').mockResolvedValue(task)
+    vi.spyOn(taskApi, 'getTask').mockResolvedValue({ ...task, focus_minutes: 0 })
     vi.spyOn(schedule, 'getTaskEntries').mockResolvedValue([])
     await mount(TodayView)
     await click('新建任务')

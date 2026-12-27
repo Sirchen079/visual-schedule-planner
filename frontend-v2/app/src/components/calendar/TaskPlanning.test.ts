@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as plans from '../../api/schedule'
 import * as taskApi from '../../api/tasks'
 import { useLocalClock } from '../../stores/clock'
+import { useFocusStore } from '../../stores/focus'
 import { useTasksStore } from '../../stores/tasks'
 import { useScheduleStore } from '../../stores/schedule'
 import TaskDetailCard from './TaskDetailCard.vue'
@@ -14,7 +15,8 @@ import TaskCreator from '../TaskCreator.vue'
 
 const today = '2026-12-27'
 const tomorrow = '2026-12-28'
-const task: taskApi.Task = {
+const task: taskApi.TaskDetail = {
+  focus_minutes: 18,
   id: 7, title: '核对周报', notes: '', priority: 'high', status: 'todo', tags: ['项目'],
   due_date: tomorrow + 'T00:00:00', due_time: '18:00', remind_offsets: [15, 90], estimated_minutes: 45,
   created_at: today, updated_at: today, completed_at: null, progress: 0, start_date: null,
@@ -88,6 +90,15 @@ afterEach(() => {
 })
 
 describe('手动安排任务', () => {
+  it('从详情按任务编号开始专注，保留排期和任务状态', async () => {
+    const start = vi.spyOn(useFocusStore(), 'start').mockResolvedValue()
+    await details()
+    expect(document.body.textContent).toContain('已专注 18 分钟')
+    await click('开始专注')
+    expect(start).toHaveBeenCalledWith('focus', task.title, task.id)
+    expect(taskApi.updateTask).not.toHaveBeenCalled()
+    expect(plans.createTaskEntry).not.toHaveBeenCalled()
+  })
   it('选空档只新增排期，保留截止时间，更新已打开的日历和时间轴', async () => {
     useTasksStore().range = {}
     await details()

@@ -222,7 +222,7 @@ describe('g 前缀窗（800ms，超时/错键作废）', () => {
   })
 
   it('g 本身不产生动作；错键作废且吞掉该键自身动作', () => {
-    const ctl = { expand: vi.fn(), collapse: vi.fn() }
+    const ctl = { expand: vi.fn(), collapse: vi.fn(), history: vi.fn() }
     registerFocusFormControl(ctl)
     const c = createHotkeyController(deps)
     c.handle(ev('g'))
@@ -405,7 +405,7 @@ describe('f / Shift+F / u / c / r 接线', () => {
   })
 
   it('f：空闲展开开始表单（不直接 start）；进行中结束当前', () => {
-    const ctl = { expand: vi.fn(), collapse: vi.fn() }
+    const ctl = { expand: vi.fn(), collapse: vi.fn(), history: vi.fn() }
     registerFocusFormControl(ctl)
     const c = createHotkeyController(deps)
 

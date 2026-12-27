@@ -43,10 +43,11 @@ export function topEscLayer(): EscLayerEntry | null {
   return null
 }
 
-/** 番茄钟开始表单控制（FocusBar 注册）：f 键展开、Esc 第②层收起。 */
+/** 底栏计时入口，由 FocusBar 注册，供快捷键和本机搜索使用。 */
 export interface FocusFormControl {
   expand: () => void
   collapse: () => void
+  history: (mode: 'add' | 'list') => void
 }
 
 let focusFormControl: FocusFormControl | null = null

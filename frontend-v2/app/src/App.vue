@@ -24,6 +24,7 @@ import { useScheduleStore } from './stores/schedule'
 import { useLocalClock } from './stores/clock'
 import { useNotificationsStore } from './stores/notifications'
 import { useFocusStore } from './stores/focus'
+import { useTimerSync } from './composables/useTimerSync'
 import { useTasksStore } from './stores/tasks'
 import { useGoalsStore } from './stores/goals'
 import { useHabitsStore } from './stores/habits'
@@ -105,6 +106,7 @@ onUnmounted(() => {
 })
 
 const runStore = useRunStore()
+useTimerSync(() => void focusStore.syncFromTools())
 const scheduleStore = useScheduleStore()
 const tasksStore = useTasksStore()
 // 手动任务操作和 AI 写入一样，需要刷新已打开的日历、今日及时间轴。
@@ -122,12 +124,12 @@ watch(() => localClock.today, () => {
   if (tasksStore.range || tasksStore.loadingRange) void tasksStore.loadRange()
   void habitsStore.refreshAll()
   void focusStore.refreshToday()
-  if (focusStore.logs || focusStore.logsLoading) void focusStore.loadLogs()
 })
 
 function refreshDesktopTasks() {
   void scheduleStore.refreshAll()
   void tasksStore.refreshAll()
+  void focusStore.reconcile()
 }
 
 /* ---- 全局键盘快捷键：单一注册点在 useHotkeys 内，App 只负责接线与浮层开关 ---- */
@@ -500,6 +502,7 @@ watch(
 .copy-link:hover { color: var(--ink); }
 .copy-link:focus-visible { outline: 2px solid var(--amber); outline-offset: 3px; }
 .workspace-foot:has(.rest-notice[data-kind="welcome"]) .storage { display: none; }
+.workspace-foot:has(.focusbar[data-running="true"]) :is(.storage, .rest-notice[data-kind="welcome"]) { display:none; }
 .content-body {
   flex: 1;
   min-height: 0;

@@ -264,7 +264,7 @@ export function useHotkeys(options: UseHotkeysOptions): void {
     habits: useHabitsStore(),
     journal: useJournalStore(),
     library: useLibraryStore(),
-    reports: useReportsStore(),
+    reports: { load: () => useReportsStore().refreshKey++ },
     settings: useSettingsStore(),
   })
   const controller = createHotkeyController({
