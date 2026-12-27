@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import AppIcon from '../components/AppIcon.vue'
 import BillManager from '../components/BillManager.vue'
 import EntryDialog from '../components/ledger/EntryDialog.vue'
@@ -13,8 +14,15 @@ const bills = ref<InstanceType<typeof BillManager>>()
 const billPage = shallowRef<BillPage>()
 const active = ref<'ledger' | 'bills'>('ledger')
 const run = useRunStore()
+const route = useRoute()
+const router = useRouter()
+const destination = computed(() => {
+  const id = Number(route.query.entry)
+  if (Number.isSafeInteger(id) && id > 0) return { query: '#' + id, deleted: false }
+  if (route.query.trash === '1') return { query: '', deleted: true }
+})
 const { filters, phrase, report, rows, total, totals, accounts, filtered, loading, changing, error, criteria,
-  apply, clear, refresh, changeMonth, goTo } = useLedgerReport()
+  apply, clear, refresh, changeMonth, goTo } = useLedgerReport(destination.value)
 const list = ref<HTMLElement>()
 const editing = ref<LedgerEntry>()
 const form = ref(false)
@@ -26,6 +34,28 @@ const undoEntry = ref<LedgerEntry>()
 const page = computed(() => report.value?.entries)
 const period = computed(() => filters.allMonths ? '全部月份' : filters.month)
 const waiting = computed(() => loading.value || (changing.value && !error.value))
+watch(destination, link => {
+  if (!link) return
+  active.value = 'ledger'
+  clear()
+  Object.assign(filters, link, { allMonths: true, currency: '' })
+  phrase.value = link.query
+})
+watch([phrase, () => filters.deleted, active], () => {
+  const link = destination.value
+  if (link && (phrase.value !== link.query || filters.deleted !== link.deleted || active.value !== 'ledger')) {
+    void router.replace({ query: { ...route.query, entry: undefined, trash: undefined } })
+  }
+})
+watch(() => {
+  const id = Number(route.query.entry)
+  return !changing.value && rows.value[0]?.id === id ? id : undefined
+}, id => {
+  if (!id) return
+  const row = list.value?.parentElement?.querySelector<HTMLElement>(`[data-entry-id="${id}"]`)
+  row?.scrollIntoView?.({ block: 'center' })
+  row?.focus({ preventScroll: true })
+}, { flush: 'post' })
 const due = computed(() => {
   const data = billPage.value
   if (!data) return ''
@@ -241,7 +271,7 @@ onUnmounted(() => window.removeEventListener('focus', reload))
         <p v-if="!filtered && !filters.deleted" class="ledger-note">点“记一笔”添加，或在对话里说“今天午饭花了 28 元”。</p>
       </div>
       <ul v-else-if="!error" class="entries" :aria-busy="loading">
-        <li v-for="row in rows" :key="row.id" :data-entry-id="row.id">
+        <li v-for="row in rows" :key="row.id" :data-entry-id="row.id" tabindex="-1">
           <div class="entry-info">
             <strong><MatchText :text="row.category" :term="filters.query" /><template v-if="row.payee"> · <MatchText :text="row.payee" :term="filters.query"/></template></strong>
             <p class="ledger-note"><time>{{ row.day }}</time> · <MatchText :text="row.account" :term="filters.query" /> · #{{ row.id }}</p>
@@ -372,6 +402,7 @@ summary { width: fit-content; cursor: pointer; color: var(--ink-2); font-size: 1
 h2 { font: 600 18px var(--serif); }
 small { color: var(--ink-3); font: 12px var(--mono); }
 .entries li { display: flex; justify-content: space-between; gap: 16px; padding: 14px 0; border-bottom: 1px solid var(--line); }
+.entries li:focus { outline: 2px solid var(--amber); outline-offset: 3px; border-radius: 7px; }
 .entry-info { min-width: 0; overflow-wrap: anywhere; }
 .entry-info > strong { font-size: 14px; line-height: 1.5; }
 .entry-info p { margin-top: 4px; }

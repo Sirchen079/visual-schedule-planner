@@ -8,9 +8,10 @@ const defaults = () => ({
   account: '', category: '', direction: '' as '' | 'expense' | 'income', query: '', deleted: false,
 })
 
-export function useLedgerReport() {
+export function useLedgerReport(initial?: { deleted: boolean; query: string }) {
   const filters = reactive(defaults())
-  const phrase = ref('')
+  if (initial) Object.assign(filters, initial, { allMonths: true, currency: '' })
+  const phrase = ref(filters.query)
   const report = shallowRef<LedgerReport>()
   const loading = ref(false)
   const error = ref('')

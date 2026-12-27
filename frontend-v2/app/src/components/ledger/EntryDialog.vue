@@ -2,7 +2,7 @@
 import { reactive, ref, watch } from 'vue'
 import { createEntry, currencies, readEntry, replaceEntry, type LedgerCurrency, type LedgerEntry, type LedgerInput } from '../../api/ledger'
 import { toIsoDate } from '../../utils/date'
-import LedgerDialog from './LedgerDialog.vue'
+import FormDialog from '../domain/FormDialog.vue'
 
 const props = defineProps<{ entry?: LedgerEntry; currency: LedgerCurrency; account: string }>()
 const emit = defineEmits<{ close: []; saved: [row: LedgerEntry] }>()
@@ -56,7 +56,7 @@ function save() {
 </script>
 
 <template>
-  <LedgerDialog :title="original ? '编辑账目 #' + original.id : '记一笔'" :busy="busy" :error="error" @close="emit('close')">
+  <FormDialog :title="original ? '编辑账目 #' + original.id : '记一笔'" :busy="busy" :error="error" @close="emit('close')">
     <form id="entry-form" class="entry-form ledger-fields" @submit.prevent="save">
       <div class="switcher full" role="group" aria-label="收支方向">
         <button type="button" :aria-pressed="draft.direction === 'expense'" @click="draft.direction = 'expense'">支出</button>
@@ -82,7 +82,7 @@ function save() {
       <button :disabled="busy" @click="emit('close')">取消</button>
       <button form="entry-form" class="primary" type="submit" :disabled="busy">{{ busy ? '保存中…' : '保存账目' }}</button>
     </template>
-  </LedgerDialog>
+  </FormDialog>
 </template>
 
 <style scoped>

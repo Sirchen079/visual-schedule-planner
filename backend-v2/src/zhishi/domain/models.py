@@ -187,6 +187,7 @@ class KeyResult(Base):
     current_value: Mapped[float] = mapped_column(Float, default=0.0)
     unit: Mapped[str] = mapped_column(String(20), default="")
     link: Mapped[str] = mapped_column(Text, default="")  # tag 名或 habit 名
+    habit_id: Mapped[int | None] = mapped_column(ForeignKey("habits.id", ondelete="SET NULL"))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
     goal: Mapped[Goal] = relationship(back_populates="key_results")
 

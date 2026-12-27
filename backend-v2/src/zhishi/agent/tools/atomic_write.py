@@ -293,15 +293,10 @@ def update_habit(db: Session, habit_id: int, name: str | None = None,
                  notes: str | None = None, target_count: int | None = None,
                  period: str | None = None) -> str:
     """修改习惯（需确认）。period: daily/weekly。"""
-    from zhishi.domain.models import Habit
-    habit = db.get(Habit, habit_id)
-    if habit is None or habit.deleted_at is not None:
-        raise LookupError(f"habit {habit_id} 不存在")
-    for key, value in {"name": name, "notes": notes,
-                       "target_count": target_count, "period": period}.items():
-        if value is not None:
-            setattr(habit, key, value)
-    db.commit()
+    from zhishi.domain.habits import service as hs
+    from zhishi.domain.habits.schemas import HabitUpdate
+    habit = hs.update_habit(db, habit_id, HabitUpdate(name=name, notes=notes,
+        target_count=target_count, period=period))
     return _json({"habit_id": habit_id, "name": habit.name})
 
 

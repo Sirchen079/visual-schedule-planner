@@ -29,6 +29,7 @@ export const GOAL_STATUS_LABELS: Record<string, string> = {
 export const useGoalsStore = defineStore('goals', {
   state: () => ({
     items: null as Goal[] | null,
+    revision: 0,
     loading: false,
     /** 进行中的 KR 更新（krId 集合），视图据此禁用输入 */
     pendingKrs: [] as number[],
@@ -39,15 +40,18 @@ export const useGoalsStore = defineStore('goals', {
 
   actions: {
     async load(): Promise<void> {
+      const id = ++this.revision
       this.loading = true
       this.error = null
       try {
-        this.items = await listGoals()
+        const items = await listGoals()
+        if (id !== this.revision) return
+        this.items = items
         this.lastRefreshedAt = Date.now()
       } catch (e) {
-        this.error = e instanceof Error ? e.message : '目标加载失败'
+        if (id === this.revision) this.error = e instanceof Error ? e.message : '目标加载失败'
       } finally {
-        this.loading = false
+        if (id === this.revision) this.loading = false
       }
     },
 
@@ -85,17 +89,21 @@ export const useGoalsStore = defineStore('goals', {
       }
     },
 
-    /** 归档（软移出默认列表；include_archived 时仍可见）。 */
-    async archive(goalId: number): Promise<boolean> {
+    async update(goalId: number, changes: Parameters<typeof updateGoal>[1]): Promise<boolean> {
       this.actionError = null
       try {
-        await updateGoal(goalId, { status: 'archived' })
-        this.items = (this.items ?? []).filter((g) => g.id !== goalId)
+        const updated = await updateGoal(goalId, changes)
+        const goal = this.items?.find(g => g.id === goalId)
+        if (goal) Object.assign(goal, updated)
         return true
       } catch (e) {
-        this.actionError = e instanceof Error ? e.message : '归档失败'
+        this.actionError = e instanceof Error ? e.message : '目标修改失败'
         return false
       }
+    },
+
+    archive(goalId: number) {
+      return this.update(goalId, { status: 'archived' })
     },
 
     async addKeyResult(goalId: number, input: Parameters<typeof createKeyResult>[1]): Promise<KeyResult | null> {
@@ -108,6 +116,20 @@ export const useGoalsStore = defineStore('goals', {
       } catch (e) {
         this.actionError = e instanceof Error ? e.message : '关键结果添加失败'
         return null
+      }
+    },
+
+    async editKeyResult(krId: number, changes: Parameters<typeof updateKeyResult>[1]): Promise<boolean> {
+      this.actionError = null
+      try {
+        const result = await updateKeyResult(krId, changes)
+        const goal = this.items?.find(g => g.id === result.goal_id)
+        const row = goal?.key_results.find(kr => kr.id === krId)
+        if (row) Object.assign(row, result)
+        return true
+      } catch (e) {
+        this.actionError = e instanceof Error ? e.message : '关键结果未保存'
+        return false
       }
     },
 

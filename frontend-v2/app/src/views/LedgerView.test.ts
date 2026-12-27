@@ -71,6 +71,22 @@ afterEach(() => {
 })
 
 describe('手动账本', () => {
+  it('回收站入口覆盖全部月份和币种；搜索跳转只读取选中的编号并聚焦明细', async () => {
+    const router = await mount('/ledger?trash=1')
+    const report = vi.mocked(ledger.ledgerReport)
+    expect(report).toHaveBeenCalledTimes(1)
+    expect(report.mock.calls[0][0]).toMatchObject({ currency: undefined, deleted: true })
+    expect(report.mock.calls[0][0]).not.toHaveProperty('start')
+    expect(el('.bin').getAttribute('aria-pressed')).toBe('true')
+    await router.push('/ledger?entry=14')
+    await vi.waitFor(() => expect(document.activeElement).toBe(el('[data-entry-id="14"]')))
+    expect(report).toHaveBeenCalledTimes(2)
+    expect(report.mock.calls[1][0]).toMatchObject({ currency: undefined, deleted: false, query: '#14' })
+    expect(el('dialog[open]')).toBeNull()
+    await click('.applied .text-action')
+    await vi.waitFor(() => expect(router.currentRoute.value.query.entry).toBeUndefined())
+  })
+
   it('编辑时选中实付金额，保存失败后不清除备注。成功前后只刷新一次列表', async () => {
     const save = vi.spyOn(ledger, 'replaceEntry').mockRejectedValueOnce(new HttpError(422, '请检查金额')).mockResolvedValue(row)
     await mount()

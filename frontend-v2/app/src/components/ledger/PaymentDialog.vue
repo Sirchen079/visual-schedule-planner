@@ -3,7 +3,7 @@ import { computed, reactive, ref, watch } from 'vue'
 import { toIsoDate } from '../../utils/date'
 import { matchingEntries, payBill, type Occurrence } from '../../api/bills'
 import type { LedgerEntry } from '../../api/ledger'
-import LedgerDialog from './LedgerDialog.vue'
+import FormDialog from '../domain/FormDialog.vue'
 
 const props = defineProps<{ period: Occurrence }>()
 const emit = defineEmits<{ close: []; paid: [row: Occurrence] }>()
@@ -76,7 +76,7 @@ async function confirm() {
 </script>
 
 <template>
-  <LedgerDialog :title="'确认已支付 · ' + period.details.title" :busy="busy" :error="error" @close="emit('close')">
+  <FormDialog :title="'确认已支付 · ' + period.details.title" :busy="busy" :error="error" @close="emit('close')">
     <form id="bill-payment" class="ledger-fields" @submit.prevent="confirm">
       <p class="full ledger-note">本期到期日 {{ period.due }}。这里只登记支付结果，不会发起扣款。</p>
       <label>实际金额 · {{ period.details.currency }}
@@ -119,7 +119,7 @@ async function confirm() {
         {{ busy ? '保存中…' : selectedId ? '确认支付并关联 #' + selectedId : selection === 'new' ? '确认支付并记账' : '确认已支付' }}
       </button>
     </template>
-  </LedgerDialog>
+  </FormDialog>
 </template>
 
 <style scoped>

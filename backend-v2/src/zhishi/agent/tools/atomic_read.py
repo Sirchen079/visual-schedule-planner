@@ -102,11 +102,10 @@ def check_conflicts(db: Session, start: str, end: str) -> str:
 
 
 def list_habits(db: Session) -> str:
-    """列出习惯及今日打卡状态与连续纪录。"""
+    """列出习惯。period_count 是当天或本周打卡数，达到 target_count 即达标。streak 按天或周计。"""
     from zhishi.domain.habits import service as hs
     out = []
-    for h in hs.list_habits(db):
-        st = hs.habit_status(db, h.id)
+    for h, st, _ in hs.snapshots(db, hs.list_habits(db)):
         out.append({"id": h.id, "name": h.name, "period": h.period,
                     "target_count": h.target_count, **st})
     return _json(out)
@@ -116,9 +115,11 @@ def list_goals(db: Session) -> str:
     """列出目标（OKR）及各关键结果进度。"""
     from zhishi.domain.goals import service as gs
     out = []
-    for g in gs.list_goals(db):
+    goals = gs.list_goals(db)
+    values = gs.progress_values(db, [kr for goal in goals for kr in goal.key_results])
+    for g in goals:
         out.append({"id": g.id, "title": g.title,
-                    "status": g.status, "key_results": gs.goal_progress(db, g.id)})
+                    "status": g.status, "key_results": gs.progress_items(g.key_results, values)})
     return _json(out)
 
 

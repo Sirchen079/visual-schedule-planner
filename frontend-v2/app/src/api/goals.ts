@@ -16,17 +16,7 @@ export type Goal = schemas['GoalOut']
 /** 创建入参 = 生成 GoalCreate；notes 后端有缺省 → 保持可选。 */
 export type GoalCreateInput = Partial<Omit<schemas['GoalCreate'], 'title'>> & { title: string }
 
-/**
- * 更新入参：PATCH /api/goals/{id} 请求体在 openapi 仍为内联 object（未 typed）——
- * 手写面维持（update_goal 文档：title/notes/status/start_date/end_date 部分更新）。
- */
-export interface GoalUpdateInput {
-  title?: string
-  notes?: string
-  status?: GoalStatus
-  start_date?: string | null
-  end_date?: string | null
-}
+export type GoalUpdateInput = schemas['GoalUpdate']
 
 /** KR 创建入参 = 生成 KeyResultCreate；默认值字段保持可选。 */
 export type KeyResultCreateInput = Partial<Omit<schemas['KeyResultCreate'], 'title'>> & { title: string }
@@ -54,6 +44,9 @@ export function updateGoal(goalId: number, patch: GoalUpdateInput): Promise<Goal
 export function deleteGoal(goalId: number): Promise<void> {
   return http.del(`/api/goals/${goalId}`)
 }
+
+export const listDeletedGoals = () => http.get<Goal[]>('/api/goals/trash')
+export const restoreGoal = (goalId: number) => http.post<Goal>(`/api/goals/${goalId}/restore`)
 
 export function createKeyResult(goalId: number, input: KeyResultCreateInput): Promise<KeyResult> {
   return http.post<KeyResult>(`/api/goals/${goalId}/key-results`, input)

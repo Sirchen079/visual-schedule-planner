@@ -3,7 +3,7 @@ import { reactive, ref } from 'vue'
 import { createBill, readBill, updateBill, type Bill, type BillInput } from '../../api/bills'
 import { currencies, type LedgerCurrency } from '../../api/ledger'
 import { toIsoDate } from '../../utils/date'
-import LedgerDialog from './LedgerDialog.vue'
+import FormDialog from '../domain/FormDialog.vue'
 
 const props = defineProps<{ bill?: Bill; currency: LedgerCurrency; account: string }>()
 const emit = defineEmits<{ close: []; saved: [bill: Bill] }>()
@@ -42,7 +42,8 @@ async function save(reload = false) {
 </script>
 
 <template>
-  <LedgerDialog :title="original ? '修改账单' : '添加待办账单'" :busy="busy" :error="error" @close="emit('close')">
+  <FormDialog :title="original ? '修改账单' : '添加待办账单'" :busy="busy" :error="error"
+    :error-field="error.includes('金额') ? '[data-bill-amount]' : undefined" @close="emit('close')">
     <form id="bill-form" class="ledger-fields" @submit.prevent="save()">
       <label class="full">账单名称<input v-model="draft.title" data-focus data-bill-title maxlength="200" required placeholder="房租、云盘年费"></label>
       <label>首次到期<input v-model="draft.first_due" data-bill-due type="date" min="1900-01-01" max="2099-12-31" required :disabled="!!original"></label>
@@ -66,5 +67,5 @@ async function save(reload = false) {
       <button :disabled="busy" @click="emit('close')">取消</button>
       <button form="bill-form" type="submit" class="primary" data-bill-save :disabled="busy">{{ busy ? '保存中…' : '保存待办账单' }}</button>
     </template>
-  </LedgerDialog>
+  </FormDialog>
 </template>

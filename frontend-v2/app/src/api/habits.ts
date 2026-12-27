@@ -41,7 +41,7 @@ export type HabitCheckInResult = schemas['CheckInOut']
 export type HabitLog = schemas['HabitLogOut']
 
 export async function listHabits(): Promise<Habit[]> {
-  const list = await http.get<HabitOut[]>('/api/habits')
+  const list = await http.get<HabitOut[]>('/api/habits', { history_days: 14 })
   return list.map(normalizeHabit)
 }
 
@@ -53,9 +53,14 @@ export function deleteHabit(habitId: number): Promise<void> {
   return http.del(`/api/habits/${habitId}`)
 }
 
-export function checkIn(habitId: number): Promise<HabitCheckInResult> {
-  return http.post<HabitCheckInResult>(`/api/habits/${habitId}/check-in`, {})
+export function checkIn(habitId: number, date?: string): Promise<HabitCheckInResult> {
+  return http.post<HabitCheckInResult>(`/api/habits/${habitId}/check-in`, { date })
 }
+
+export const updateHabit = (id: number, changes: schemas['HabitUpdate']) =>
+  http.patch<HabitOut>(`/api/habits/${id}`, changes)
+export const listDeletedHabits = () => http.get<HabitOut[]>('/api/habits/trash')
+export const restoreHabit = (id: number) => http.post<HabitOut>(`/api/habits/${id}/restore`)
 
 /** 撤销某天打卡：date 可选（缺省=今天）。 */
 export function uncheckHabit(habitId: number, date?: string): Promise<schemas['UncheckOut']> {

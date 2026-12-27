@@ -18,6 +18,7 @@ log = logging.getLogger(__name__)
 
 # 轻量幂等列迁移清单：create_all 只建新表不 ALTER 旧表，存量库靠这里补列。
 _SCHEMA_PATCHES: list[tuple[str, str, str]] = [
+    ('key_results', 'habit_id', 'ALTER TABLE key_results ADD COLUMN habit_id INTEGER REFERENCES habits(id) ON DELETE SET NULL'),
     ('tasks', 'next_task_id', 'ALTER TABLE tasks ADD COLUMN next_task_id INTEGER REFERENCES tasks(id) ON DELETE SET NULL'),
     ('ai_configs', 'prompt_cache_mode', "ALTER TABLE ai_configs ADD COLUMN prompt_cache_mode VARCHAR(24) NOT NULL DEFAULT 'auto'"),
     ('ai_configs', 'prompt_cache_ttl', "ALTER TABLE ai_configs ADD COLUMN prompt_cache_ttl VARCHAR(8) NOT NULL DEFAULT '5m'"),
@@ -51,6 +52,14 @@ def _ensure_schema(engine) -> None:
             cols = {row[1] for row in conn.exec_driver_sql(f"PRAGMA table_info({table})")}
             if column not in cols:
                 conn.exec_driver_sql(ddl)
+                if (table, column) == ('key_results', 'habit_id'):
+                    # 旧版本按名字取首条有效习惯。升级时固定这条关联，避免删除后串到同名习惯。
+                    conn.exec_driver_sql("""
+                        UPDATE key_results SET habit_id = (
+                            SELECT MIN(id) FROM habits
+                            WHERE name = key_results.link AND deleted_at IS NULL
+                        ) WHERE kind = 'habit_checkins'
+                    """)
         conn.exec_driver_sql('CREATE UNIQUE INDEX IF NOT EXISTS ux_notification_dedupe_key ON notification_logs(dedupe_key)')
         conn.commit()
 

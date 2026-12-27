@@ -558,6 +558,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/habits/trash": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Trash */
+        get: operations["list_trash_api_habits_trash_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/habits/{habit_id}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Restore */
+        post: operations["restore_api_habits__habit_id__restore_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/habits/{habit_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete Habit */
+        delete: operations["delete_habit_api_habits__habit_id__delete"];
+        options?: never;
+        head?: never;
+        /** Update */
+        patch: operations["update_api_habits__habit_id__patch"];
+        trace?: never;
+    };
     "/api/habits/{habit_id}/check-in": {
         parameters: {
             query?: never;
@@ -607,23 +659,6 @@ export interface paths {
         put?: never;
         post?: never;
         delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/habits/{habit_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post?: never;
-        /** Delete Habit */
-        delete: operations["delete_habit_api_habits__habit_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -4674,6 +4709,24 @@ export interface components {
             unit: string;
             /** Progress */
             progress: number;
+            /**
+             * Habit Deleted
+             * @default false
+             */
+            habit_deleted?: boolean;
+        };
+        /** GoalUpdate */
+        GoalUpdate: {
+            /** Title */
+            title?: string | null;
+            /** Notes */
+            notes?: string | null;
+            /** Status */
+            status?: ("active" | "paused" | "done" | "archived") | null;
+            /** Start Date */
+            start_date?: string | null;
+            /** End Date */
+            end_date?: string | null;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -4692,8 +4745,9 @@ export interface components {
             /**
              * Period
              * @default daily
+             * @enum {string}
              */
-            period?: string;
+            period?: "daily" | "weekly";
             /**
              * Target Count
              * @default 1
@@ -4727,10 +4781,12 @@ export interface components {
             /** Color */
             color: string;
             status?: components["schemas"]["HabitStatusOut"] | null;
+            /** Recent Logs */
+            recent_logs?: components["schemas"]["HabitLogOut"][] | null;
         };
         /**
          * HabitStatusOut
-         * @description 实时状态（仅列表端点携带）：streak 今天未达标不打断（算到昨天）。
+         * @description period_count 为今日或本周累计，streak 对应连续达标天数或周数。
          */
         HabitStatusOut: {
             /** Today Count */
@@ -4741,6 +4797,19 @@ export interface components {
             streak: number;
             /** Done Today */
             done_today: boolean;
+        };
+        /** HabitUpdate */
+        HabitUpdate: {
+            /** Name */
+            name?: string | null;
+            /** Notes */
+            notes?: string | null;
+            /** Period */
+            period?: ("daily" | "weekly") | null;
+            /** Target Count */
+            target_count?: number | null;
+            /** Color */
+            color?: string | null;
         };
         /**
          * IcalImportOut
@@ -4875,6 +4944,8 @@ export interface components {
              * @default
              */
             link?: string;
+            /** Habit Id */
+            habit_id?: number | null;
         };
         /** KeyResultOut */
         KeyResultOut: {
@@ -4894,6 +4965,24 @@ export interface components {
             unit: string;
             /** Link */
             link: string;
+            /** Habit Id */
+            habit_id?: number | null;
+            /**
+             * Habit Deleted
+             * @default false
+             */
+            habit_deleted?: boolean;
+        };
+        /** KeyResultUpdate */
+        KeyResultUpdate: {
+            /** Title */
+            title?: string | null;
+            /** Target Value */
+            target_value?: number | null;
+            /** Unit */
+            unit?: string | null;
+            /** Current Value */
+            current_value?: number | null;
         };
         /** LedgerDraft */
         "LedgerDraft-Input": {
@@ -8401,9 +8490,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["GoalUpdate"];
             };
         };
         responses: {
@@ -8562,9 +8649,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["KeyResultUpdate"];
             };
         };
         responses: {
@@ -8621,7 +8706,9 @@ export interface operations {
     };
     list_habits_api_habits_get: {
         parameters: {
-            query?: never;
+            query?: {
+                history_days?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -8635,6 +8722,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HabitOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -8672,6 +8768,121 @@ export interface operations {
             };
         };
     };
+    list_trash_api_habits_trash_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HabitOut"][];
+                };
+            };
+        };
+    };
+    restore_api_habits__habit_id__restore_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                habit_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HabitOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_habit_api_habits__habit_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                habit_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_api_habits__habit_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                habit_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HabitUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HabitOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     check_in_api_habits__habit_id__check_in_post: {
         parameters: {
             query?: never;
@@ -8683,9 +8894,7 @@ export interface operations {
         };
         requestBody?: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                } | null;
+                "application/json": components["schemas"]["UncheckBody"] | null;
             };
         };
         responses: {
@@ -8765,35 +8974,6 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HabitLogOut"][];
                 };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    delete_habit_api_habits__habit_id__delete: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                habit_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
             };
             /** @description Validation Error */
             422: {

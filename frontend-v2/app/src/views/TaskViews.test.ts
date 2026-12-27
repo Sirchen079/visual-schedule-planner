@@ -14,6 +14,8 @@ import * as inbox from '../api/inbox'
 import { useScheduleStore } from '../stores/schedule'
 import * as taskApi from '../api/tasks'
 import * as files from '../api/files'
+import * as habits from '../api/habits'
+import * as goals from '../api/goals'
 import * as schedule from '../api/schedule'
 import { useTasksStore } from '../stores/tasks'
 import { useSettingsStore } from '../stores/settings'
@@ -41,6 +43,7 @@ let pinia: ReturnType<typeof createPinia>
 async function mount(view: Component, path = '/') {
   const router = createRouter({ history: createMemoryHistory(), routes: [
     { path: '/', component: view }, { path: '/library', component: view },
+    ...['/habits', '/goals', '/board', '/ledger'].map(path => ({ path, component: view })),
   ] })
   await router.push(path)
   await router.isReady()
@@ -78,6 +81,8 @@ beforeEach(() => {
   vi.spyOn(taskApi, 'listTrashTasks').mockResolvedValue([task])
   vi.spyOn(taskApi, 'restoreTask').mockResolvedValue(task)
   vi.spyOn(taskApi, 'purgeTask').mockResolvedValue()
+  vi.spyOn(habits, 'listDeletedHabits').mockResolvedValue([])
+  vi.spyOn(goals, 'listDeletedGoals').mockResolvedValue([])
   vi.spyOn(files, 'listTrashFiles').mockResolvedValue([file])
   vi.spyOn(files, 'purgeFile').mockResolvedValue()
   vi.spyOn(files, 'restoreFile').mockResolvedValue(file)
@@ -267,6 +272,45 @@ describe('看板和时间轴', () => {
 })
 
 describe('回收站', () => {
+  it('按分类恢复并提供原记录入口，同编号的其他分类不变', async () => {
+    const habit = { id: 7, name: '阅读', target_count: 4, period: 'weekly', notes: '', color: '' }
+    const goal = { id: 7, title: '读完四本书', status: 'archived', notes: '', key_results: [] }
+    vi.mocked(habits.listDeletedHabits).mockResolvedValue([habit])
+    vi.mocked(goals.listDeletedGoals).mockResolvedValue([goal])
+    const restoreHabit = vi.spyOn(habits, 'restoreHabit').mockResolvedValue(habit)
+    const restoreGoal = vi.spyOn(goals, 'restoreGoal').mockResolvedValue(goal)
+    await mount(TrashView)
+    await vi.waitFor(() => expect(document.querySelectorAll('.panel .item')).toHaveLength(4))
+    expect(field('.ledger-link').getAttribute('href')).toContain('/ledger?trash=1')
+    await click('习惯 1')
+    expect(document.querySelectorAll('.panel .item')).toHaveLength(1)
+    expect(field('.panel').textContent).toContain('每周 4 次')
+    expect(document.querySelector('.panel .danger')).toBeNull()
+    await click('恢复', '.panel')
+    await vi.waitFor(() => expect(field('.feedback a').getAttribute('href')).toContain('/habits?habit=7'))
+    expect(restoreHabit).toHaveBeenCalledWith(7)
+    expect(restoreGoal).not.toHaveBeenCalled()
+    await click('目标 1')
+    expect(field('.it-meta').textContent).toContain('已归档')
+    await click('恢复', '.panel')
+    await vi.waitFor(() => expect(field('.feedback a').getAttribute('href')).toContain('/goals?goal=7'))
+    expect(restoreGoal).toHaveBeenCalledWith(7)
+    await click('全部 2')
+    expect(document.querySelectorAll('.panel .item')).toHaveLength(2)
+    expect(taskApi.restoreTask).not.toHaveBeenCalled()
+  })
+
+  it('单类读取失败不影响其他分类，重试只重读该类', async () => {
+    vi.mocked(habits.listDeletedHabits).mockRejectedValueOnce(new Error('习惯未读取'))
+    await mount(TrashView)
+    await vi.waitFor(() => expect(field('.ds-error')?.textContent).toContain('习惯未读取'))
+    expect(field('[data-kind="task"] .item')).toBeTruthy()
+    await click('重试', '[data-kind="habit"]')
+    await vi.waitFor(() => expect(field('[data-kind="habit"]')).toBeNull())
+    expect(habits.listDeletedHabits).toHaveBeenCalledTimes(2)
+    expect(taskApi.listTrashTasks).toHaveBeenCalledTimes(1)
+  })
+
   it('恢复走看板撤销同一操作，列表和已加载主视图同步，成功后显示名称', async () => {
     const store = useTasksStore()
     store.items = []
@@ -277,7 +321,7 @@ describe('回收站', () => {
     await vi.waitFor(() => expect(field('[role=status]')?.textContent).toContain('提交年报'))
     expect(restore).toHaveBeenCalledWith(7)
     expect(store.items.map(t => t.id)).toEqual([7])
-    expect(document.querySelectorAll('.panel:first-child .item')).toHaveLength(0)
+    expect(document.querySelectorAll('[data-kind="task"] .item')).toHaveLength(0)
   })
 
   it('重新进入时能看到刚删除的资料，恢复不影响同编号任务', async () => {
@@ -285,29 +329,29 @@ describe('回收站', () => {
     library.trash = []
     library.items = []
     await mount(TrashView)
-    await vi.waitFor(() => expect(field('.panel:last-child .item')).toBeTruthy())
-    await click('恢复', '.panel:last-child')
+    await vi.waitFor(() => expect(field('[data-kind="file"] .item')).toBeTruthy())
+    await click('恢复', '[data-kind="file"]')
     await vi.waitFor(() => expect(library.items).toEqual([file]))
-    expect(field('.panel:first-child .item')?.textContent).toContain('提交年报')
+    expect(field('[data-kind="task"] .item')?.textContent).toContain('提交年报')
     expect(taskApi.restoreTask).not.toHaveBeenCalled()
   })
 
   it('彻底删除先核对名称和范围，取消不发请求，确认后只移除对应文件', async () => {
     await mount(TrashView)
-    await vi.waitFor(() => expect(field('.panel:last-child .item')).toBeTruthy())
-    await click('彻底删除', '.panel:first-child')
+    await vi.waitFor(() => expect(field('[data-kind="file"] .item')).toBeTruthy())
+    await click('彻底删除', '[data-kind="task"]')
     expect(taskApi.purgeTask).not.toHaveBeenCalled()
     await vi.waitFor(() => expect(document.activeElement?.textContent).toBe('取消'))
     expect(field('dialog')?.textContent).toContain(task.title)
     expect(field('dialog')?.textContent).toContain('子任务')
     await click('取消', 'dialog')
-    await click('彻底删除', '.panel:last-child')
+    await click('彻底删除', '[data-kind="file"]')
     expect(files.purgeFile).not.toHaveBeenCalled()
     expect(field('dialog')?.textContent).toContain(file.original_name)
     await click('确认删除', 'dialog')
     await vi.waitFor(() => expect(files.purgeFile).toHaveBeenCalledWith(7))
     expect(taskApi.purgeTask).not.toHaveBeenCalled()
-    expect(field('.panel:first-child .item')).toBeTruthy()
+    expect(field('[data-kind="task"] .item')).toBeTruthy()
   })
 
   it('恢复的资料不插入无关搜索结果，恢复失败留在回收站', async () => {
@@ -317,11 +361,11 @@ describe('回收站', () => {
     const list = vi.spyOn(files, 'listFiles').mockResolvedValue([])
     vi.mocked(files.restoreFile).mockRejectedValueOnce(new Error('连接中断'))
     await mount(TrashView)
-    await vi.waitFor(() => expect(field('.panel:last-child .item')).toBeTruthy())
-    await click('恢复', '.panel:last-child')
+    await vi.waitFor(() => expect(field('[data-kind="file"] .item')).toBeTruthy())
+    await click('恢复', '[data-kind="file"]')
     await vi.waitFor(() => expect(field('[role=alert]')?.textContent).toBe('连接中断'))
-    expect(field('.panel:last-child .item')).toBeTruthy()
-    await click('恢复', '.panel:last-child')
+    expect(field('[data-kind="file"] .item')).toBeTruthy()
+    await click('恢复', '[data-kind="file"]')
     await vi.waitFor(() => expect(field('[role=status]')?.textContent).toContain('科目明细.pdf'))
     expect(library.items).toEqual([])
     expect(list).toHaveBeenCalledWith('发票')
@@ -331,13 +375,13 @@ describe('回收站', () => {
   it('彻底删除失败保留原条目，窗口内可以重试', async () => {
     vi.mocked(taskApi.purgeTask).mockRejectedValueOnce(new Error('未能删除'))
     await mount(TrashView)
-    await vi.waitFor(() => expect(field('.panel:first-child .item')).toBeTruthy())
-    await click('彻底删除', '.panel:first-child')
+    await vi.waitFor(() => expect(field('[data-kind="task"] .item')).toBeTruthy())
+    await click('彻底删除', '[data-kind="task"]')
     await click('确认删除', 'dialog')
     await vi.waitFor(() => expect(field('dialog [role=alert]')?.textContent).toContain('未能删除'))
-    expect(field('.panel:first-child .item')).toBeTruthy()
+    expect(field('[data-kind="task"] .item')).toBeTruthy()
     await click('确认删除', 'dialog')
-    await vi.waitFor(() => expect(field('.panel:first-child .item')).toBeNull())
+    await vi.waitFor(() => expect(field('[data-kind="task"] .item')).toBeNull())
     expect(taskApi.purgeTask).toHaveBeenCalledTimes(2)
     expect(files.purgeFile).not.toHaveBeenCalled()
   })

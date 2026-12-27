@@ -1,15 +1,7 @@
-/**
- * 习惯 store：习惯卡 + 今日打卡 + 连续天数 + 近 14 天打卡带（/habits 视图）。
- *
- * - 打卡/撤销走 API：check-in 后端返回当日累计 count；撤销 uncheck 显式带 date
- *   （后 date 可省略=今天，这里仍显式传以明确语义）。两者都乐观更新
- *   status（done_today/today_count/streak）+ 失败回滚。
- * - logs 按习惯懒加载（进入视图后逐卡拉取近 14 天），纯函数 logsToCountMap 供打卡带渲染。
- * - refreshAll 供 run done 自动刷新（AI 工具 check_in_habit 等）。
- */
+/** 今日按次累加。周期达标与当天次数分开计算，补记历史后从本机重读连续纪录。 */
 import { defineStore } from 'pinia'
 import type { Habit, HabitLog } from '../api/habits'
-import { checkIn, createHabit, deleteHabit, listHabits, listHabitLogs, normalizeHabit, uncheckHabit } from '../api/habits'
+import { checkIn, createHabit, deleteHabit, listHabits, normalizeHabit, uncheckHabit, updateHabit } from '../api/habits'
 import { addDays, toIsoDate } from '../utils/date'
 
 /**
@@ -26,10 +18,24 @@ export function recentDays(todayIso: string, days: number): string[] {
   return Array.from({ length: days }, (_, i) => addDays(todayIso, i - (days - 1)))
 }
 
+export function isAchieved(habit: Habit): boolean {
+  return habit.status.period_count >= habit.target_count
+}
+
+function countToday(habit: Habit, count: number) {
+  const s = habit.status
+  const completed = isAchieved(habit)
+  s.period_count += count - s.today_count
+  s.today_count = count
+  s.done_today = count >= habit.target_count
+  if (completed !== isAchieved(habit)) s.streak = Math.max(0, s.streak + (completed ? -1 : 1))
+}
+
 export const useHabitsStore = defineStore('habits', {
   state: () => ({
     items: null as Habit[] | null,
     loading: false,
+    revision: 0,
     /** 打卡/撤销进行中的习惯 id（视图禁用按钮） */
     pendingIds: [] as number[],
     /** 各习惯近 14 天打卡带（habitId → {date: count}） */
@@ -41,34 +47,37 @@ export const useHabitsStore = defineStore('habits', {
 
   actions: {
     async load(): Promise<void> {
+      const id = ++this.revision
       this.loading = true
       this.error = null
       try {
-        this.items = await listHabits()
+        const items = await listHabits()
+        if (id !== this.revision) return
+        this.items = items
+        this.logsByHabit = Object.fromEntries(items.map(habit => [habit.id, logsToCountMap(habit.recent_logs ?? [])]))
         this.lastRefreshedAt = Date.now()
       } catch (e) {
-        this.error = e instanceof Error ? e.message : '习惯加载失败'
+        if (id === this.revision) this.error = e instanceof Error ? e.message : '习惯加载失败'
       } finally {
-        this.loading = false
+        if (id === this.revision) this.loading = false
       }
     },
 
-    /** 拉取某习惯近 14 天打卡记录（幂等，可重复刷新）。 */
-    async loadLogs(habitId: number): Promise<void> {
-      try {
-        const logs = await listHabitLogs(habitId, 14)
-        this.logsByHabit = { ...this.logsByHabit, [habitId]: logsToCountMap(logs) }
-      } catch {
-        // 打卡带是增强信息，失败不打断卡片主体；留空即视为「无记录」
-      }
-    },
-
-    /** run done 后由壳层调用：只刷已加载过的数据（logs 已拉过的习惯一并刷新）。 */
     async refreshAll(): Promise<void> {
-      if (this.items === null) return
-      await this.load()
-      const withLogs = Object.keys(this.logsByHabit).map(Number)
-      await Promise.all(withLogs.map((id) => this.loadLogs(id)))
+      if (this.items !== null) await this.load()
+    },
+
+    async update(id: number, input: Parameters<typeof updateHabit>[1]): Promise<boolean> {
+      this.actionError = null
+      try {
+        const updated = normalizeHabit(await updateHabit(id, input))
+        const habit = this.items?.find(h => h.id === id)
+        if (habit) Object.assign(habit, updated)
+        return true
+      } catch (e) {
+        this.actionError = e instanceof Error ? e.message : '习惯修改失败'
+        return false
+      }
     },
 
     async create(input: Parameters<typeof createHabit>[0]): Promise<Habit | null> {
@@ -77,6 +86,7 @@ export const useHabitsStore = defineStore('habits', {
         // 创建响应可能缺少 status，补充初始状态以满足视图要求。
         const habit = normalizeHabit(await createHabit(input))
         this.items = [...(this.items ?? []), habit]
+        this.logsByHabit[habit.id] = {}
         return habit
       } catch (e) {
         this.actionError = e instanceof Error ? e.message : '习惯创建失败'
@@ -103,65 +113,42 @@ export const useHabitsStore = defineStore('habits', {
       }
     },
 
-    /**
-     * 今日打卡：乐观 status.done_today=true / today_count+1；后端 count 为准回填；
-     * 失败回滚并落 actionError。
-     */
-    async checkInToday(habitId: number): Promise<boolean> {
-      const habit = this.items?.find((h) => h.id === habitId)
-      if (!habit || habit.status.done_today) return true
-      const prevToday = habit.status.today_count
-      habit.status.done_today = true
-      habit.status.today_count = prevToday + 1
-      habit.status.streak = habit.status.streak + 1
-      this.pendingIds.push(habitId)
-      this.actionError = null
-      try {
-        await checkIn(habitId)
-        const todayIso = toIsoDate(new Date())
-        const logs = this.logsByHabit[habitId]
-        if (logs) this.logsByHabit = { ...this.logsByHabit, [habitId]: { ...logs, [todayIso]: (logs[todayIso] ?? 0) + 1 } }
-        return true
-      } catch (e) {
-        habit.status.done_today = false // 回滚
-        habit.status.today_count = prevToday
-        habit.status.streak = Math.max(0, habit.status.streak - 1)
-        this.actionError = e instanceof Error ? `「${habit.name}」打卡未保存：${e.message}` : '打卡失败'
-        return false
-      } finally {
-        this.pendingIds = this.pendingIds.filter((id) => id !== habitId)
-      }
+    checkInToday(habitId: number) {
+      return this.record(habitId, toIsoDate(new Date()), 1)
     },
 
-    /** 撤销今日打卡：显式带 date（后可省略，这里显式传）。乐观回退 + 失败回滚。 */
-    async uncheckToday(habitId: number): Promise<boolean> {
-      const habit = this.items?.find((h) => h.id === habitId)
-      if (!habit || !habit.status.done_today) return true
-      const todayIso = toIsoDate(new Date())
-      const prevToday = habit.status.today_count
-      const prevStreak = habit.status.streak
-      habit.status.done_today = false
-      habit.status.today_count = Math.max(0, prevToday - 1)
-      habit.status.streak = Math.max(0, prevStreak - 1)
+    uncheckToday(habitId: number) {
+      return this.record(habitId, toIsoDate(new Date()), -1)
+    },
+
+    async record(habitId: number, day: string, delta: 1 | -1): Promise<boolean> {
+      const habit = this.items?.find(h => h.id === habitId)
+      if (!habit || this.pendingIds.includes(habitId)) return false
+      const today = day === toIsoDate(new Date())
+      const previous = { ...habit.status }
+      const count = today ? previous.today_count : this.logsByHabit[habitId]?.[day] ?? 0
+      if (!count && delta < 0) return false
       this.pendingIds.push(habitId)
       this.actionError = null
+      if (today) countToday(habit, count + delta)
       try {
-        await uncheckHabit(habitId, todayIso)
-        const logs = this.logsByHabit[habitId]
-        if (logs && logs[todayIso]) {
-          const next = { ...logs, [todayIso]: logs[todayIso] - 1 }
-          if (next[todayIso] <= 0) delete next[todayIso]
-          this.logsByHabit = { ...this.logsByHabit, [habitId]: next }
-        }
+        let actual = count - 1
+        if (delta > 0) actual = (await checkIn(habitId, day)).count
+        else await uncheckHabit(habitId, day)
+        const logs = this.logsByHabit[habitId] ?? {}
+        if (actual) logs[day] = actual
+        else delete logs[day]
+        this.logsByHabit[habitId] = logs
+        if (today && this.items?.includes(habit)) countToday(habit, actual)
+        else await this.load()
         return true
       } catch (e) {
-        habit.status.done_today = true // 回滚
-        habit.status.today_count = prevToday
-        habit.status.streak = prevStreak
-        this.actionError = e instanceof Error ? `「${habit.name}」撤销未保存：${e.message}` : '撤销失败'
+        if (today) habit.status = previous
+        const info = e instanceof Error ? e.message : '请重试'
+        this.actionError = `「${habit.name}」${delta === 1 ? '打卡' : '撤销'}未保存，${info}`
         return false
       } finally {
-        this.pendingIds = this.pendingIds.filter((id) => id !== habitId)
+        this.pendingIds = this.pendingIds.filter(id => id !== habitId)
       }
     },
   },

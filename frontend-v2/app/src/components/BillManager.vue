@@ -5,7 +5,7 @@ import { toIsoDate } from '../utils/date'
 import { billHistory, listBills, readBill, readOccurrence, skipBill, updateBill,
   type Bill, type BillPage, type Occurrence } from '../api/bills'
 import type { LedgerCurrency } from '../api/ledger'
-import LedgerDialog from './ledger/LedgerDialog.vue'
+import FormDialog from './domain/FormDialog.vue'
 import BillDialog from './ledger/BillDialog.vue'
 import PaymentDialog from './ledger/PaymentDialog.vue'
 
@@ -218,7 +218,7 @@ defineExpose({ add, refresh, readError })
   </section>
   <BillDialog v-if="showForm" :bill="editing" :currency="currency" :account="account"
     @close="showForm = false" @saved="saved" />
-  <LedgerDialog v-if="selected" :key="selected.id" :title="selected.details.title + ' · 每期记录'"
+  <FormDialog v-if="selected" :key="selected.id" :title="selected.details.title + ' · 每期记录'"
     wide :busy="busy" :error="skipping ? '' : error" @close="closeHistory">
     <section data-bill-history>
       <p v-if="notice" class="ledger-status" role="status">{{ notice }}</p>
@@ -244,9 +244,9 @@ defineExpose({ add, refresh, readError })
       <button v-if="error" @click="refresh" :disabled="busy">重新读取</button>
       <button @click="closeHistory" :disabled="busy">关闭记录</button>
     </template>
-  </LedgerDialog>
+  </FormDialog>
   <PaymentDialog v-if="paying" :period="paying" @close="paying = undefined" @paid="paid"/>
-  <LedgerDialog v-if="skipping" :title="'跳过 ' + skipping.due + ' · ' + skipping.details.title"
+  <FormDialog v-if="skipping" :title="'跳过 ' + skipping.due + ' · ' + skipping.details.title"
     :busy="busy" :error="error" @close="clearSkip">
     <form id="bill-skip" @submit.prevent="confirmSkip">
       <label>本期无需支付的原因<input v-model="reason" data-focus data-skip-reason required maxlength="500" placeholder="例如本月免租"></label>
@@ -255,7 +255,7 @@ defineExpose({ add, refresh, readError })
       <button :disabled="busy" @click="clearSkip">取消</button>
       <button form="bill-skip" class="primary" type="submit" data-skip-confirm :disabled="busy">保存原因并跳过</button>
     </template>
-  </LedgerDialog>
+  </FormDialog>
 </template>
 
 <style scoped>
