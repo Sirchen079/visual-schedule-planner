@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session, selectinload
 
 from zhishi.domain.models import Subtask, Tag, Task
@@ -169,7 +169,7 @@ def purge_task(db: Session, task_id: int) -> None:
     （ORM 在删任务前删 task_tag/task_file 关联行，FK 不再阻断）；
     子任务随 cascade 删除；计时/通知日志按设计保留（统计靠冗余 task_title
     延续），task_id 置空后随任务一并落库。"""
-    from zhishi.domain.models import NotificationLog, TaskScheduleEntry, TimeLog
+    from zhishi.domain.models import InboxItem, NotificationLog, TaskScheduleEntry, TimeLog
     task = _load(db, task_id, include_deleted=True)
     db.query(TaskScheduleEntry).filter(
         TaskScheduleEntry.task_id == task_id).delete(synchronize_session=False)
@@ -179,6 +179,9 @@ def purge_task(db: Session, task_id: int) -> None:
         tl.task_id = None
     for nl in db.scalars(select(NotificationLog).where(NotificationLog.task_id == task_id)):
         nl.task_id = None
+        nl.target_path = ""
+    db.execute(update(InboxItem).where(
+        InboxItem.kind == "task", InboxItem.target_id == task_id).values(target_id=None))
     db.delete(task)
     db.commit()
 

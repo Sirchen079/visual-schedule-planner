@@ -8,6 +8,7 @@ from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from zhishi.domain.inbox.service import origins
 from zhishi.domain.ledger.schemas import (
     DIGITS,
     CategoryTotal,
@@ -184,6 +185,7 @@ def report(db: Session, filters: LedgerFilter, offset: int = 0) -> LedgerReport:
     page = entries_page(db, clauses, 50, offset, clamp=True)
     accounts = db.scalars(select(LedgerEntry.account).distinct().order_by(LedgerEntry.account))
     return LedgerReport(entries=page, accounts=list(accounts),
+                        inbox_ids=origins(db, "ledger", [r.id for r in page.items]),
                         currencies=[] if filters.deleted else _totals(db, clauses))
 
 

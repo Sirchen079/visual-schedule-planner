@@ -4244,6 +4244,16 @@
               "default": 50,
               "title": "Limit"
             }
+          },
+          {
+            "name": "unread_only",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Unread Only"
+            }
           }
         ],
         "responses": {
@@ -4257,6 +4267,132 @@
                     "$ref": "#/components/schemas/NotificationOut"
                   },
                   "title": "Response List Notifications Api Notifications Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/notifications/search": {
+      "post": {
+        "tags": [
+          "notifications"
+        ],
+        "summary": "Search",
+        "operationId": "search_api_notifications_search_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NotificationQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationPage"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/notifications/pending": {
+      "get": {
+        "tags": [
+          "notifications"
+        ],
+        "summary": "Pending",
+        "operationId": "pending_api_notifications_pending_get",
+        "parameters": [
+          {
+            "name": "after_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 0,
+              "title": "After Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationDigest"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/notifications/{notification_id}/open": {
+      "post": {
+        "tags": [
+          "notifications"
+        ],
+        "summary": "Open Item",
+        "operationId": "open_item_api_notifications__notification_id__open_post",
+        "parameters": [
+          {
+            "name": "notification_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Notification Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationOut"
                 }
               }
             }
@@ -8070,6 +8206,47 @@
             }
           }
         ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InboxPage"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/inbox/search": {
+      "post": {
+        "tags": [
+          "inbox"
+        ],
+        "summary": "Search",
+        "operationId": "search_api_inbox_search_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InboxQuery"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -13753,6 +13930,17 @@
               }
             ],
             "title": "Reminder Time"
+          },
+          "inbox_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inbox Id"
           }
         },
         "type": "object",
@@ -15435,14 +15623,91 @@
           "total": {
             "type": "integer",
             "title": "Total"
+          },
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "propertyNames": {
+              "enum": [
+                "pending",
+                "applied",
+                "rejected"
+              ]
+            },
+            "type": "object",
+            "title": "Counts"
           }
         },
         "type": "object",
         "required": [
           "items",
-          "total"
+          "total",
+          "counts"
         ],
         "title": "InboxPage"
+      },
+      "InboxQuery": {
+        "properties": {
+          "status": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "pending",
+                  "applied",
+                  "rejected"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status",
+            "default": "pending"
+          },
+          "query": {
+            "type": "string",
+            "title": "Query",
+            "default": ""
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "task",
+                  "event",
+                  "ledger"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind"
+          },
+          "uncertain_only": {
+            "type": "boolean",
+            "title": "Uncertain Only",
+            "default": false
+          },
+          "limit": {
+            "type": "integer",
+            "maximum": 200.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "default": 30
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Offset",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "title": "InboxQuery"
       },
       "InboxRead": {
         "properties": {
@@ -15464,6 +15729,22 @@
           "source_name": {
             "type": "string",
             "title": "Source Name"
+          },
+          "source_state": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "active",
+                  "deleted",
+                  "missing"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source State"
           },
           "source_excerpt": {
             "type": "string",
@@ -15539,6 +15820,29 @@
             ],
             "title": "Target State"
           },
+          "target_day": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Day"
+          },
+          "target_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Title"
+          },
           "created_at": {
             "type": "string",
             "format": "date-time",
@@ -15555,6 +15859,7 @@
           "id",
           "source_file_id",
           "source_name",
+          "source_state",
           "source_excerpt",
           "item_key",
           "proposal",
@@ -15563,6 +15868,8 @@
           "version",
           "target_id",
           "target_state",
+          "target_day",
+          "target_title",
           "created_at",
           "updated_at"
         ],
@@ -16412,6 +16719,13 @@
             },
             "type": "array",
             "title": "Accounts"
+          },
+          "inbox_ids": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Inbox Ids"
           }
         },
         "type": "object",
@@ -17678,6 +17992,35 @@
         ],
         "title": "MoveJournal"
       },
+      "NotificationDigest": {
+        "properties": {
+          "latest": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NotificationOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          },
+          "through_id": {
+            "type": "integer",
+            "title": "Through Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "latest",
+          "count",
+          "through_id"
+        ],
+        "title": "NotificationDigest"
+      },
       "NotificationOut": {
         "properties": {
           "id": {
@@ -17744,8 +18087,86 @@
           "body",
           "remind_at"
         ],
-        "title": "NotificationOut",
-        "description": "通知响应模型。task_id/read_at 可空，\nread_at 为 null 即未读；remind_at/read_at 序列化为 ISO 串（与既有回包一致）。"
+        "title": "NotificationOut"
+      },
+      "NotificationPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/NotificationOut"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "offset": {
+            "type": "integer",
+            "title": "Offset"
+          },
+          "unread": {
+            "type": "integer",
+            "title": "Unread"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "offset",
+          "unread"
+        ],
+        "title": "NotificationPage"
+      },
+      "NotificationQuery": {
+        "properties": {
+          "query": {
+            "type": "string",
+            "title": "Query",
+            "default": ""
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "reminder",
+                  "event_reminder",
+                  "bill_reminder",
+                  "ai_run",
+                  "followup",
+                  "research_watch"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind"
+          },
+          "unread_only": {
+            "type": "boolean",
+            "title": "Unread Only",
+            "default": false
+          },
+          "limit": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "default": 20
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Offset",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "title": "NotificationQuery"
       },
       "OcrConfigIn": {
         "properties": {
@@ -19675,7 +20096,8 @@
               "goal",
               "ledger",
               "bill",
-              "report"
+              "report",
+              "inbox"
             ],
             "title": "Kind"
           },
@@ -19747,7 +20169,8 @@
                   "goal",
                   "ledger",
                   "bill",
-                  "report"
+                  "report",
+                  "inbox"
                 ]
               },
               {
@@ -21007,6 +21430,17 @@
           "focus_minutes": {
             "type": "integer",
             "title": "Focus Minutes"
+          },
+          "inbox_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inbox Id"
           }
         },
         "type": "object",

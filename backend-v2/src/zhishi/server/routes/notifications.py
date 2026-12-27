@@ -1,27 +1,21 @@
-from datetime import datetime
-
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from zhishi.domain import notifications as service
+from zhishi.domain.notification_center import (
+    NotificationDigest,
+    NotificationOut,
+    NotificationPage,
+    NotificationQuery,
+    open_notification,
+    pending_digest,
+    search_notifications,
+)
 from zhishi.server.deps import get_db
 from zhishi.server.routes.ai import EnableOut
 
 router = APIRouter(prefix="/api/notifications", tags=["notifications"])
-
-
-class NotificationOut(BaseModel):
-    """通知响应模型。task_id/read_at 可空，
-    read_at 为 null 即未读；remind_at/read_at 序列化为 ISO 串（与既有回包一致）。"""
-    id: int
-    task_id: int | None = None
-    kind: str
-    title: str
-    body: str
-    remind_at: datetime
-    read_at: datetime | None = None
-    target_path: str | None = None
 
 
 class UnreadOut(BaseModel):
@@ -30,11 +24,26 @@ class UnreadOut(BaseModel):
 
 
 @router.get("", response_model=list[NotificationOut])
-def list_notifications(limit: int = 50, db: Session = Depends(get_db)):
-    return [{"id": n.id, "task_id": n.task_id, "kind": n.kind, "title": n.title,
-             "body": n.body, "remind_at": n.remind_at, "read_at": n.read_at,
-             "target_path": n.target_path or None}
-            for n in service.list_notifications(db, limit=limit)]
+def list_notifications(limit: int = 50, unread_only: bool = False, db: Session = Depends(get_db)):
+    return service.list_notifications(db, limit=limit, unread_only=unread_only)
+
+
+@router.post("/search", response_model=NotificationPage)
+def search(filters: NotificationQuery, db: Session = Depends(get_db)):
+    return search_notifications(db, **filters.model_dump())
+
+
+@router.get("/pending", response_model=NotificationDigest)
+def pending(after_id: int = 0, db: Session = Depends(get_db)):
+    return pending_digest(db, after_id)
+
+
+@router.post("/{notification_id}/open", response_model=NotificationOut)
+def open_item(notification_id: int, db: Session = Depends(get_db)):
+    item = open_notification(db, notification_id)
+    if item is None:
+        raise HTTPException(404, "通知已不存在")
+    return item
 
 
 @router.get("/unread", response_model=UnreadOut)

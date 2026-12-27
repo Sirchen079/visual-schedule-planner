@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -91,18 +91,34 @@ class VersionInput(BaseModel):
     version: int = Field(ge=1)
 
 
+Status = Literal["pending", "applied", "rejected"]
+State = Literal["active", "deleted", "missing"]
+
+
+class InboxQuery(BaseModel):
+    status: Status | None = "pending"
+    query: str = ""
+    kind: Literal["task", "event", "ledger"] | None = None
+    uncertain_only: bool = False
+    limit: int = Field(30, ge=1, le=200)
+    offset: int = Field(0, ge=0)
+
+
 class InboxRead(BaseModel):
     id: int
     source_file_id: int | None
     source_name: str
+    source_state: State | None
     source_excerpt: str
     item_key: str
     proposal: Proposal
     uncertainty: str
-    status: Literal["pending", "applied", "rejected"]
+    status: Status
     version: int
     target_id: int | None
-    target_state: Literal["active", "deleted", "missing"] | None
+    target_state: State | None
+    target_day: date | None
+    target_title: str | None
     created_at: datetime
     updated_at: datetime
 
@@ -110,3 +126,4 @@ class InboxRead(BaseModel):
 class InboxPage(BaseModel):
     items: list[InboxRead]
     total: int
+    counts: dict[Status, int]

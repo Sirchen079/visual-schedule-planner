@@ -62,6 +62,17 @@ def _ensure_schema(engine) -> None:
                         ) WHERE kind = 'habit_checkins'
                     """)
         conn.exec_driver_sql('CREATE UNIQUE INDEX IF NOT EXISTS ux_notification_dedupe_key ON notification_logs(dedupe_key)')
+        conn.exec_driver_sql('CREATE INDEX IF NOT EXISTS ix_inbox_target ON inbox_items(kind, target_id)')
+        conn.exec_driver_sql('CREATE INDEX IF NOT EXISTS ix_notification_recent ON notification_logs(remind_at, id)')
+        conn.exec_driver_sql('CREATE INDEX IF NOT EXISTS ix_notification_unread '
+                             'ON notification_logs(remind_at, id) WHERE read_at IS NULL')
+        # v2.33 and earlier retained dangling links after a hard delete. Resolve them
+        # before a new task or event can be assigned the unused number.
+        for kind, table in (("task", "tasks"), ("event", "events")):
+            conn.exec_driver_sql(f"""
+                UPDATE inbox_items SET target_id = NULL WHERE kind = ? AND target_id IS NOT NULL
+                AND NOT EXISTS (SELECT 1 FROM {table} WHERE id = inbox_items.target_id)
+            """, (kind,))
         conn.commit()
 
 

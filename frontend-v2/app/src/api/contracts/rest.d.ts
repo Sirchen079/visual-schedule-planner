@@ -1210,6 +1210,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/notifications/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Search */
+        post: operations["search_api_notifications_search_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/notifications/pending": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Pending */
+        get: operations["pending_api_notifications_pending_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/notifications/{notification_id}/open": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Open Item */
+        post: operations["open_item_api_notifications__notification_id__open_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/notifications/unread": {
         parameters: {
             query?: never;
@@ -2380,6 +2431,23 @@ export interface paths {
         put?: never;
         /** Capture */
         post: operations["capture_api_inbox_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/inbox/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Search */
+        post: operations["search_api_inbox_search_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4409,6 +4477,8 @@ export interface components {
             remind_offsets?: number[];
             /** Reminder Time */
             reminder_time?: string | null;
+            /** Inbox Id */
+            inbox_id?: number | null;
         };
         /** EventDraft */
         EventDraft: {
@@ -5001,6 +5071,40 @@ export interface components {
             items: components["schemas"]["InboxRead"][];
             /** Total */
             total: number;
+            /** Counts */
+            counts: {
+                [key: string]: number;
+            };
+        };
+        /** InboxQuery */
+        InboxQuery: {
+            /**
+             * Status
+             * @default pending
+             */
+            status?: ("pending" | "applied" | "rejected") | null;
+            /**
+             * Query
+             * @default
+             */
+            query?: string;
+            /** Kind */
+            kind?: ("task" | "event" | "ledger") | null;
+            /**
+             * Uncertain Only
+             * @default false
+             */
+            uncertain_only?: boolean;
+            /**
+             * Limit
+             * @default 30
+             */
+            limit?: number;
+            /**
+             * Offset
+             * @default 0
+             */
+            offset?: number;
         };
         /** InboxRead */
         InboxRead: {
@@ -5010,6 +5114,8 @@ export interface components {
             source_file_id: number | null;
             /** Source Name */
             source_name: string;
+            /** Source State */
+            source_state: ("active" | "deleted" | "missing") | null;
             /** Source Excerpt */
             source_excerpt: string;
             /** Item Key */
@@ -5029,6 +5135,10 @@ export interface components {
             target_id: number | null;
             /** Target State */
             target_state: ("active" | "deleted" | "missing") | null;
+            /** Target Day */
+            target_day: string | null;
+            /** Target Title */
+            target_title: string | null;
             /**
              * Created At
              * Format: date-time
@@ -5385,6 +5495,10 @@ export interface components {
             currencies: components["schemas"]["CurrencyTotal"][];
             /** Accounts */
             accounts: string[];
+            /** Inbox Ids */
+            inbox_ids?: {
+                [key: string]: number;
+            };
         };
         /** LedgerSummary */
         LedgerSummary: {
@@ -5965,11 +6079,15 @@ export interface components {
              */
             expected_updated_at: string;
         };
-        /**
-         * NotificationOut
-         * @description 通知响应模型。task_id/read_at 可空，
-         *     read_at 为 null 即未读；remind_at/read_at 序列化为 ISO 串（与既有回包一致）。
-         */
+        /** NotificationDigest */
+        NotificationDigest: {
+            latest: components["schemas"]["NotificationOut"] | null;
+            /** Count */
+            count: number;
+            /** Through Id */
+            through_id: number;
+        };
+        /** NotificationOut */
         NotificationOut: {
             /** Id */
             id: number;
@@ -5990,6 +6108,42 @@ export interface components {
             read_at?: string | null;
             /** Target Path */
             target_path?: string | null;
+        };
+        /** NotificationPage */
+        NotificationPage: {
+            /** Items */
+            items: components["schemas"]["NotificationOut"][];
+            /** Total */
+            total: number;
+            /** Offset */
+            offset: number;
+            /** Unread */
+            unread: number;
+        };
+        /** NotificationQuery */
+        NotificationQuery: {
+            /**
+             * Query
+             * @default
+             */
+            query?: string;
+            /** Kind */
+            kind?: ("reminder" | "event_reminder" | "bill_reminder" | "ai_run" | "followup" | "research_watch") | null;
+            /**
+             * Unread Only
+             * @default false
+             */
+            unread_only?: boolean;
+            /**
+             * Limit
+             * @default 20
+             */
+            limit?: number;
+            /**
+             * Offset
+             * @default 0
+             */
+            offset?: number;
         };
         /** OcrConfigIn */
         OcrConfigIn: {
@@ -6776,7 +6930,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "task" | "event" | "journal" | "file" | "project" | "chat" | "habit" | "goal" | "ledger" | "bill" | "report";
+            kind: "task" | "event" | "journal" | "file" | "project" | "chat" | "habit" | "goal" | "ledger" | "bill" | "report" | "inbox";
             /** Total */
             total: number;
             /** Items */
@@ -6799,7 +6953,7 @@ export interface components {
              * Scope
              * @default all
              */
-            scope?: ("task" | "event" | "journal" | "file" | "project" | "chat" | "habit" | "goal" | "ledger" | "bill" | "report") | "all";
+            scope?: ("task" | "event" | "journal" | "file" | "project" | "chat" | "habit" | "goal" | "ledger" | "bill" | "report" | "inbox") | "all";
             /**
              * Limit
              * @default 4
@@ -7291,6 +7445,8 @@ export interface components {
             subtasks?: components["schemas"]["SubtaskRead"][];
             /** Focus Minutes */
             focus_minutes: number;
+            /** Inbox Id */
+            inbox_id?: number | null;
         };
         /** TaskDraft */
         TaskDraft: {
@@ -10669,6 +10825,7 @@ export interface operations {
         parameters: {
             query?: {
                 limit?: number;
+                unread_only?: boolean;
             };
             header?: never;
             path?: never;
@@ -10683,6 +10840,101 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["NotificationOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    search_api_notifications_search_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NotificationQuery"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    pending_api_notifications_pending_get: {
+        parameters: {
+            query?: {
+                after_id?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationDigest"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    open_item_api_notifications__notification_id__open_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                notification_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationOut"];
                 };
             };
             /** @description Validation Error */
@@ -13268,6 +13520,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["InboxRead"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    search_api_inbox_search_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InboxQuery"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InboxPage"];
                 };
             };
             /** @description Validation Error */

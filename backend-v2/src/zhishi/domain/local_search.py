@@ -1,13 +1,15 @@
 """本机记录检索。返回短摘要和定位信息，正文按原页面的读取流程加载。"""
 
-from datetime import date, datetime
+import json
+from datetime import date
 from typing import Literal
 
-from dateutil.rrule import rrulestr
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.orm import Session, load_only, selectinload
 
+from zhishi.domain.inbox.service import SEARCH_FIELDS
+from zhishi.domain.inbox.service import matches as matches_inbox
 from zhishi.domain.journal.collection import MOODS
 from zhishi.domain.journal.collection import matches as matches_journal
 from zhishi.domain.ledger.service import matches_entry, money
@@ -19,6 +21,7 @@ from zhishi.domain.models import (
     Event,
     Goal,
     Habit,
+    InboxItem,
     JournalEntry,
     KeyResult,
     LedgerEntry,
@@ -31,13 +34,13 @@ from zhishi.domain.models import (
     task_tag,
 )
 from zhishi.domain.review import matches as matches_report
-from zhishi.domain.schedule.schemas import reminder_recurrence_supported
+from zhishi.domain.schedule.service import occurrence_day
 from zhishi.domain.tasks.deadlines import deadline_time
 from zhishi.infra.local_clock import local_now
 from zhishi.infra.search_text import contains_text, normalized
 
 Kind = Literal[
-    "task", "event", "journal", "file", "project", "chat", "habit", "goal", "ledger", "bill", "report"
+    "task", "event", "journal", "file", "project", "chat", "habit", "goal", "ledger", "bill", "report", "inbox"
 ]
 STATUS = {"todo": "待办", "doing": "进行中", "done": "已完成"}
 
@@ -70,20 +73,6 @@ def _snippet(text: str, query: str) -> str:
     left = max(0, pos - 10)
     right = max(0, pos) + min(len(query), 120) + 42
     return ("…" if left else "") + text[left:right].strip() + ("…" if right < len(text) else "")
-
-
-def _event_day(event: Event, today: date) -> date:
-    """重复系列只显示一次。优先今天或下次，已结束的系列定位到起始日。"""
-    rule = event.recur_rrule
-    if rule and reminder_recurrence_supported(rule):
-        try:
-            series = rrulestr(rule, dtstart=datetime.combine(event.date, datetime.min.time()))
-            upcoming = series.after(datetime.combine(today, datetime.min.time()), inc=True)
-            if upcoming:
-                return upcoming.date()
-        except (TypeError, ValueError, OverflowError):
-            pass  # 与日历保持一致，无法展开的旧记录仍可从首日打开。
-    return event.date
 
 
 def search(db: Session, request: SearchRequest) -> list[SearchGroup]:
@@ -176,7 +165,7 @@ def search(db: Session, request: SearchRequest) -> list[SearchGroup]:
             hit = LocalSearchHit(
                 id=event.id,
                 title=event.title,
-                day=_event_day(event, today),
+                day=occurrence_day(event.date, event.recur_rrule, today),
                 clock=event.start_time,
                 detail="重复日程" if event.recur_rrule else "",
             )
@@ -400,4 +389,24 @@ def search(db: Session, request: SearchRequest) -> list[SearchGroup]:
             return annotate(hit, ("正文", content))
 
         group("report", stmt, report_hit)
+
+    if request.scope in ("all", "inbox"):
+        stmt = (select(InboxItem).where(matches_inbox(term))
+                .order_by((InboxItem.status != "pending"), InboxItem.id.desc()))
+
+        def inbox_hit(row):
+            data = json.loads(row.payload_json)["data"]
+            if row.kind == "ledger":
+                direction = "收入" if data["direction"] == "income" else "支出"
+                title = f"{direction} {data['amount']} {data['currency']}"
+            else:
+                title = data["title"]
+            status = {"pending": "待确认", "applied": "已落实", "rejected": "已忽略"}[row.status]
+            kind = {"task": "待办", "event": "日程", "ledger": "收支"}[row.kind]
+            hit = LocalSearchHit(id=row.id, title=title, detail=f"{kind} · {status}")
+            return annotate(hit, ("原文", row.source_excerpt), ("来源", row.source_name),
+                            ("疑问", row.uncertainty),
+                            *((label, str(data[key])) for key, label in SEARCH_FIELDS.items() if data.get(key)))
+
+        group("inbox", stmt, inbox_hit)
     return groups

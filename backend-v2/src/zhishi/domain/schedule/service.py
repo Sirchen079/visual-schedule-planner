@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from collections import defaultdict
 from datetime import date, datetime, time as dtime, timedelta
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session, selectinload
 from zhishi.domain.models import Task, TaskScheduleEntry
 from zhishi.domain.schedule.schemas import ScheduledTaskCreate, ScheduleEntryCreate, ScheduleEntryUpdate
@@ -192,8 +192,8 @@ def _daterange(start: date, end: date):
 
 # ---- 独立日程 events ----
 from dateutil.rrule import rrulestr
-from zhishi.domain.models import Event
-from zhishi.domain.schedule.schemas import EventCreate, EventUpdate
+from zhishi.domain.models import Event, InboxItem, NotificationLog
+from zhishi.domain.schedule.schemas import EventCreate, EventUpdate, reminder_recurrence_supported
 
 
 def create_event(db: Session, *, commit: bool = True, **fields) -> Event:
@@ -244,8 +244,31 @@ def event_reminder_offsets(event: Event) -> list[int]:
 
 
 def delete_event(db: Session, event_id: int) -> None:
-    db.delete(get_event(db, event_id))
+    event = get_event(db, event_id)
+    # SQLite may reuse the last row's id. Preserve the history, detach its links.
+    db.execute(update(InboxItem).where(
+        InboxItem.kind == "event", InboxItem.target_id == event_id).values(target_id=None))
+    db.execute(update(NotificationLog).where(
+        NotificationLog.kind == "event_reminder",
+        NotificationLog.dedupe_key.startswith(f"event:{event_id}:")).values(target_path=""))
+    db.delete(event)
     db.commit()
+
+
+def occurrence_day(anchor: date, rule: str | None, preferred: date | None = None, *, exact: bool = False) -> date:
+    """优先指定场次。搜索可取之后的场次，旧提醒只能匹配原日。无匹配时回到首场。"""
+    if rule and reminder_recurrence_supported(rule):
+        try:
+            start = datetime.combine(anchor, dtime.min)
+            series = rrulestr(rule, dtstart=start)
+            first = series.after(datetime.combine(preferred or anchor, dtime.min), inc=True)
+            if preferred and (first is None or (exact and first.date() != preferred)):
+                first = series.after(start, inc=True)
+            if first:
+                return first.date()
+        except (TypeError, ValueError, OverflowError):
+            pass  # 无法展开的旧记录仍可从起始日打开。
+    return anchor
 
 
 def occurrence_dates(anchor: date, rrule: str, start: date, end: date) -> list[date]:

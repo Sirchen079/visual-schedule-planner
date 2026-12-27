@@ -112,6 +112,7 @@ def test_only_matching_sources_and_one_result_per_task(app):
         "ledger": 0,
         "bill": 0,
         "report": 0,
+        "inbox": 0,
     }
     tasks = groups["task"]["items"]
     assert tasks[-1]["detail"] == "已完成"

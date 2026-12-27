@@ -116,3 +116,4 @@ class LedgerReport(BaseModel):
     entries: EntryPage
     currencies: list[CurrencyTotal]
     accounts: list[str]
+    inbox_ids: dict[int, int] = Field(default_factory=dict)

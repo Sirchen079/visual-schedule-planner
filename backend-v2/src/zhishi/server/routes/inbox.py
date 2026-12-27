@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from zhishi.domain.inbox import service
-from zhishi.domain.inbox.schemas import CaptureBatch, InboxPage, InboxRead, Revision, VersionInput
+from zhishi.domain.inbox.schemas import CaptureBatch, InboxPage, InboxQuery, InboxRead, Revision, VersionInput
 from zhishi.server.deps import get_db
 
 router = APIRouter(prefix="/api/inbox", tags=["inbox"])
@@ -34,6 +34,11 @@ def list_items(status: Literal["pending", "applied", "rejected"] | None = "pendi
                offset: int = Query(0, ge=0), db: Session = Depends(get_db)):
     return call(service.list_items, db, status=status, source_file_id=source_file_id,
                 limit=limit, offset=offset)
+
+
+@router.post("/search", response_model=InboxPage)
+def search(filters: InboxQuery, db: Session = Depends(get_db)):
+    return call(service.list_items, db, **filters.model_dump())
 
 
 @router.get("/{item_id}", response_model=InboxRead)

@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from zhishi.domain import settingsvc
+from zhishi.domain.inbox.service import origins
 from zhishi.domain.schedule import conflicts as cf
 from zhishi.domain.schedule import service
 from zhishi.domain.schedule.schemas import (EventCreate, EventUpdate, ScheduledTaskCreate,
@@ -26,6 +27,7 @@ class EventDetailOut(BaseModel):
     repeat_note: str | None = None
     remind_offsets: list[int] = []
     reminder_time: str | None = None
+    inbox_id: int | None = None
 
 
 # 只读日程视图的响应模型。
@@ -234,7 +236,7 @@ def range_view(start: date, days: int = Query(default=7, ge=1, le=367),
     return service.range_load(db, start, days)
 
 
-@router.post("/events", status_code=201, response_model=EventDetailOut)
+@router.post("/events", status_code=201, response_model=EventDetailOut, response_model_exclude_unset=True)
 def create_event(body: EventCreate, db: Session = Depends(get_db)):
     try:
         e = service.create_event(db, **body.model_dump())
@@ -248,18 +250,18 @@ def expand_events(start: date, end: date, db: Session = Depends(get_db)):
     return service.expand_events_between(db, start, end)
 
 
-@router.get("/events/{event_id}", response_model=EventDetailOut)
+@router.get("/events/{event_id}", response_model=EventDetailOut, response_model_exclude_unset=True)
 def get_event(event_id: int, db: Session = Depends(get_db)):
     try:
-        return _event_dict(service.get_event(db, event_id))
+        return _event_dict(service.get_event(db, event_id), db)
     except LookupError:
         raise HTTPException(404, "日程不存在")
 
 
-@router.patch("/events/{event_id}", response_model=EventDetailOut)
+@router.patch("/events/{event_id}", response_model=EventDetailOut, response_model_exclude_unset=True)
 def update_event(event_id: int, patch: EventUpdate, db: Session = Depends(get_db)):
     try:
-        return _event_dict(service.update_event(db, event_id, patch))
+        return _event_dict(service.update_event(db, event_id, patch), db)
     except LookupError:
         raise HTTPException(404, "日程不存在")
     except ValueError as ex:
@@ -303,8 +305,10 @@ def _entry_dict(e):
             "source": e.source, "note": e.note}
 
 
-def _event_dict(e):
+def _event_dict(e, db=None):
+    source = origins(db, "event", [e.id]).get(e.id) if db else None
     return {"id": e.id, "title": e.title, "date": e.date.isoformat(),
+            **({"inbox_id": source} if source else {}),
             "start_time": e.start_time, "end_time": e.end_time,
             "location": e.location, "category": e.category, "recur_rrule": e.recur_rrule,
             "notes": e.notes, "repeat_note": getattr(e, "repeat_note", None),

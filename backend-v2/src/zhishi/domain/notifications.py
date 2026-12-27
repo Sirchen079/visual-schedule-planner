@@ -7,10 +7,12 @@ from __future__ import annotations
 import json
 import re
 from datetime import datetime, timedelta
-from sqlalchemy import select, update, func
+from sqlalchemy import select, update
 from sqlalchemy.dialects.sqlite import insert
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 from zhishi.domain.models import AppSetting, Event, NotificationLog, Task
+from zhishi.domain.notification_center import NotificationOut, recent
+from zhishi.domain.notification_center import unread_count as unread_count
 
 SCAN_WINDOW_MINUTES = 35  # 覆盖两次扫描间隔，宁可重扫靠幂等去重
 CURSOR_KEY = "task_reminder_scan_at"
@@ -62,7 +64,12 @@ def record_due_reminders(db: Session, now: datetime | None = None) -> int:
         except ValueError:
             pass
     created = 0
-    tasks = db.scalars(select(Task).where(Task.deleted_at.is_(None))).all()
+    tasks = db.scalars(select(Task).options(load_only(
+        Task.id, Task.status, Task.title, Task.due_date, Task.due_time, Task.remind_offsets,
+    )).where(
+        Task.deleted_at.is_(None), Task.due_date.is_not(None), Task.status != "done",
+        Task.remind_offsets != "[]",
+    ))
     for task in tasks:
         due = _deadline(task)
         points = [point for point in _due_points(task) if horizon <= point <= now]
@@ -92,7 +99,11 @@ def _record_event_reminders(db: Session, now: datetime, horizon: datetime) -> in
     from zhishi.domain.schedule.service import _expand_one, event_reminder_offsets
     cutoff = now - timedelta(minutes=SCAN_WINDOW_MINUTES)
     created = 0
-    for event in db.scalars(select(Event).where(Event.remind_offsets != '[]')):
+    events = select(Event).where(Event.remind_offsets != '[]').options(load_only(
+        Event.id, Event.title, Event.location, Event.date, Event.start_time, Event.recur_rrule,
+        Event.reminder_time, Event.remind_offsets, Event.created_at,
+    ))
+    for event in db.scalars(events):
         offsets = event_reminder_offsets(event)
         clock = event.start_time or event.reminder_time
         if not offsets or not clock or not re.fullmatch(r'([01]\d|2[0-3]):[0-5]\d', clock):
@@ -128,14 +139,8 @@ def _record_event_reminders(db: Session, now: datetime, horizon: datetime) -> in
     return created
 
 
-def list_notifications(db: Session, limit: int = 50) -> list[NotificationLog]:
-    return list(db.scalars(select(NotificationLog).order_by(
-        NotificationLog.remind_at.desc(), NotificationLog.id.desc()).limit(limit)))
-
-
-def unread_count(db: Session) -> int:
-    return db.scalar(select(func.count()).select_from(NotificationLog).where(
-        NotificationLog.read_at.is_(None))) or 0
+def list_notifications(db: Session, limit: int = 50, *, unread_only: bool = False) -> list[NotificationOut]:
+    return recent(db, limit, unread_only=unread_only)
 
 
 def mark_read(db: Session, notification_id: int | None = None) -> None:

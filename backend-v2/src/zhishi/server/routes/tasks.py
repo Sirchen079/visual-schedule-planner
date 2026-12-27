@@ -4,6 +4,7 @@ from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from zhishi.domain import subtasks
+from zhishi.domain.inbox.service import origins
 from zhishi.domain.models import TimeLog
 from zhishi.domain.tasks import service
 from zhishi.domain.tasks.schemas import SubtaskRead, TagOut, TaskCreate, TaskRead, TaskUpdate
@@ -44,9 +45,10 @@ def list_tags(db: Session = Depends(get_db)):
 
 class TaskDetailRead(TaskRead):
     focus_minutes: int
+    inbox_id: int | None = None
 
 
-@router.get("/{task_id}")
+@router.get("/{task_id}", response_model_exclude_unset=True)
 def get_task(task_id: int, db: Session = Depends(get_db)) -> TaskDetailRead:
     try:
         task = service.to_read(service.get_task(db, task_id))
@@ -54,7 +56,10 @@ def get_task(task_id: int, db: Session = Depends(get_db)) -> TaskDetailRead:
         raise HTTPException(404, "任务不存在")
     minutes = db.scalar(select(func.sum(TimeLog.minutes)).where(
         TimeLog.task_id == task_id, TimeLog.kind == "focus", TimeLog.ended_at.is_not(None)))
-    return TaskDetailRead(**task.model_dump(), focus_minutes=minutes or 0)
+    detail = TaskDetailRead(**task.model_dump(), focus_minutes=minutes or 0)
+    if source := origins(db, "task", [task_id]).get(task_id):
+        detail.inbox_id = source
+    return detail
 
 
 @router.patch("/{task_id}")
