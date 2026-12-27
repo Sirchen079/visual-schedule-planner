@@ -11,11 +11,12 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 from fastapi import UploadFile
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import case, func, or_, select, update
 from sqlalchemy.orm import Session, defer, selectinload
 
+from zhishi.domain.library.media import MEDIA_EXTENSIONS
 from zhishi.domain.library.schemas import FileQuery, LinkCreate
-from zhishi.domain.models import LibraryFile, Task
+from zhishi.domain.models import LibraryFile, MaterialIndex, Task
 from zhishi.infra.local_clock import local_now
 from zhishi.infra.search_text import contains_text
 
@@ -74,6 +75,8 @@ def save_link(db: Session, *, commit: bool = True, **fields) -> LibraryFile:
     url = urlsplit(payload.url)
     if url.scheme not in ("http", "https") or not url.hostname:
         raise ValueError("请输入以 http:// 或 https:// 开头的完整网址。")
+    if url.username or url.password:
+        raise ValueError("请移除网址中的用户名和密码。")
     existing = db.execute(select(LibraryFile.id, LibraryFile.deleted_at)
                           .where(LibraryFile.storage_path == payload.url)).first()
     if existing:
@@ -104,19 +107,26 @@ def list_files(db: Session, q: str | None = None) -> list[LibraryFile]:
     return list(db.scalars(_listing(q).order_by(LibraryFile.uploaded_at.desc(), LibraryFile.id.desc())))
 
 
+def remaining_scan_pages():
+    f = LibraryFile
+    return case((f.md_status.in_(('waiting','failed','pending')),
+                 func.json_array_length(f.extracted_text, '$.ocr_pages')))
+
+
 def file_page(db: Session, params: FileQuery):
     f = LibraryFile
     stmt = _listing(params.query)
-    if params.kind in ("media", "document"):
+    if params.kind in ("media", "document", "attention"):
         media = or_(f.parse_status.in_(("needs_media", "needs_vision")),
                     *(f.mime_type.startswith(kind + "/") for kind in ("image", "audio", "video")),
-                    *(f.original_name.ilike("%." + ext) for ext in
-                      ("jpg", "jpeg", "png", "webp", "gif", "bmp", "mp4", "mov", "mp3", "wav", "m4a")))
+                    *(f.original_name.ilike("%" + ext) for ext in MEDIA_EXTENSIONS))
+    if params.kind in ("media", "document"):
         stmt = stmt.where(f.resource_type == "file", media if params.kind == "media" else ~media)
     elif params.kind == "link":
         stmt = stmt.where(f.resource_type != "file")
     elif params.kind == "attention":
-        stmt = stmt.where(or_(f.parse_status == "failed", f.md_status.in_(("waiting", "failed", "pending"))))
+        stmt = stmt.where(or_((f.parse_status == "failed") & ~media,
+                              f.md_status.in_(("waiting", "failed", "pending"))))
     order = {"name": func.search_lower(f.original_name), "size": f.size.desc(),
              "recent": f.uploaded_at.desc()}[params.order], f.id.desc()
     total = db.scalar(stmt.with_only_columns(func.count(f.id)))
@@ -126,7 +136,10 @@ def file_page(db: Session, params: FileQuery):
         pos = db.scalar(select(positions.c.pos).where(positions.c.id == params.locate))
         offset = (pos or 1) - 1
     offset = offset // params.limit * params.limit
-    rows = list(db.scalars(stmt.order_by(*order).offset(offset).limit(params.limit)))
+    rows = db.execute(stmt.outerjoin(MaterialIndex)
+        .add_columns(MaterialIndex.revision, func.json_extract(MaterialIndex.metadata_json, '$.reading_part'),
+                     remaining_scan_pages())
+        .order_by(*order).offset(offset).limit(params.limit)).all()
     return rows, offset, total
 
 
@@ -144,7 +157,10 @@ def list_trash(db: Session) -> list[LibraryFile]:
 
 
 def soft_delete(db: Session, file_id: int, *, commit: bool = True) -> None:
-    get_file(db, file_id).deleted_at = local_now().replace(tzinfo=None)
+    file = get_file(db, file_id)
+    file.deleted_at = local_now().replace(tzinfo=None)
+    if file.md_status == 'pending':
+        file.md_status = 'waiting'
     if commit:
         db.commit()
     else:
@@ -155,6 +171,8 @@ def restore(db: Session, file_id: int) -> LibraryFile:
     row = db.get(LibraryFile, file_id)  # 回收站流程：文件已软删，须含已删行
     if row is None:
         raise LookupError(f"file {file_id} 不存在")
+    if row.deleted_at and row.md_status == 'pending':
+        row.md_status = 'waiting'
     row.deleted_at = None
     db.commit()
     db.refresh(row)

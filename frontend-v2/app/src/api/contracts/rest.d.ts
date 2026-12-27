@@ -3008,6 +3008,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/materials/{file_id}/position": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Save Position */
+        put: operations["save_position_api_materials__file_id__position_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/materials/{file_id}": {
         parameters: {
             query?: never;
@@ -4848,6 +4865,8 @@ export interface components {
              * @default none
              */
             md_status?: string;
+            /** Remaining Scan Pages */
+            remaining_scan_pages?: number | null;
             /**
              * Uploaded At
              * Format: date-time
@@ -4858,6 +4877,10 @@ export interface components {
         FilePage: {
             /** Items */
             items: components["schemas"]["FileOut"][];
+            /** Positions */
+            positions: {
+                [key: string]: components["schemas"]["ReadingPosition"];
+            };
             /** Total */
             total: number;
             /** Offset */
@@ -6745,6 +6768,13 @@ export interface components {
             end_time?: string | null;
             /** Estimated Minutes */
             estimated_minutes?: number | null;
+        };
+        /** ReadingPosition */
+        ReadingPosition: {
+            /** Part */
+            part: number;
+            /** Revision */
+            revision: string;
         };
         /** ReportBody */
         ReportBody: {
@@ -15082,6 +15112,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DocumentResults"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    save_position_api_materials__file_id__position_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                file_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReadingPosition"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReadingPosition"];
                 };
             };
             /** @description Validation Error */

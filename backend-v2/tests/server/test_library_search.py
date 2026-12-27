@@ -88,6 +88,23 @@ def test_matches_do_not_require_network_and_isolate_unreadable_files(client):
     assert c.post('/api/materials/search',json={'query':'内容','file_id':999}).status_code == 404
 
 
+def test_media_and_plain_links_do_not_attempt_text_conversion_or_pollute_the_retry_list(client):
+    c = client
+    items = [add(c, f'附件.{ext}') for ext in ('MP4','webm','mp3','wav','heic','avif','jpg')]
+    assert [f['parse_status'] for f in items] == ['needs_media'] * 4 + ['needs_vision'] * 3
+    c.post('/api/files/links', json={'url':'https://example.org','title':'链接'}).raise_for_status()
+    c.post('/api/files', files={'file': ('其他格式', b'ABC', 'audio/x-wav')}).raise_for_status()
+    assert page(c, kind='media')['total'] == 8
+    assert page(c, kind='document')['total'] == 0
+    errors = find(c)['errors']
+    assert len(errors) == 9
+    assert all('解析失败' not in row['error'] for row in errors)
+    assert page(c, kind='attention')['total'] == 0
+    assert find(c)['errors'] == errors
+    with c.app.state.session_factory() as db:
+        assert all(db.get(LibraryFile, f['id']).extracted_text is None for f in items)
+
+
 def test_unchanged_documents_have_no_writes_and_two_queries_per_batch(client):
     c = client
     file = add(c, '文档.txt')
@@ -170,6 +187,33 @@ def test_file_filters_paging_and_urls(client):
     assert result['offset'] == 8 and result['total'] == 11
     assert [f['id'] for f in result['items']] == ids[:3][::-1]
     assert page(c, offset=400, limit=4) == result
-    assert page(c, query='没有匹配项', limit=4, offset=400) == {'items':[], 'total':0, 'offset':0}
+    assert page(c, query='没有匹配项', limit=4, offset=400) == {'items':[], 'positions':{}, 'total':0, 'offset':0}
     c.delete(f'/api/files/{link["id"]}').raise_for_status()
     assert '回收站' in c.post('/api/files/links',json=params).json()['detail']
+    invalid = c.post('/api/files/links', json={**params, 'url':'https://me:private@example.org'})
+    assert invalid.status_code == 422 and 'private' not in invalid.text
+
+
+def test_reading_position_matches_the_saved_version_and_survives_restore(client):
+    c = client
+    fid = add(c, '多节.md', '## 第一节\n\n核对\n\n## 第二节\n\n结尾')['id']
+    route = f'/api/files/{fid}'
+    material = f'/api/materials/{fid}'
+    save = material + '/position'
+    result = find(c)
+    position = {'revision':result['hits'][0]['revision'], 'part':2}
+    assert page(c)['positions'] == {}
+    assert c.put(save, json=position).raise_for_status().json() == position
+    assert c.put(save, json={**position,'part':3}).status_code == 409
+    assert c.put(save, json={**position,'revision':'0'*64}).status_code == 409
+    # Neither agent reads nor a file search move the user's place.
+    assert c.get(material).json()['parts'][0]['part'] == 1
+    assert find(c) == result
+    c.patch(route, json={'notes':'已读至第二节'}).raise_for_status()
+    assert page(c)['positions'] == {str(fid):position}
+    c.delete(route).raise_for_status()
+    assert c.put(save, json={**position,'part':1}).status_code == 409
+    c.post(route+'/restore').raise_for_status()
+    assert page(c)['positions'] == {str(fid):position}
+    c.post(route+'/reparse').raise_for_status()
+    assert page(c)['positions'] == {}

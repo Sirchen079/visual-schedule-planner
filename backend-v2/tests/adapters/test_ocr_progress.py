@@ -97,6 +97,60 @@ async def test_failure_then_retry_legacy_page_and_respect_limit(db, scan, monkey
     assert '等待 OCR' not in cache['text']
 
 
+async def test_completed_markdown_is_not_sent_again_after_interrupted_commit(db, scan, monkeypatch):
+    file, folder = scan
+    path = service.markdown_path(folder, file.storage_path)
+    markdown = path.read_text(encoding='utf-8')
+    for number in (2, 3, 4):
+        markdown = ocr.replace_page_section(markdown, number, f'已识别的第 {number} 页')
+    service.write_markdown(folder, file.storage_path, markdown)
+    monkeypatch.setattr(ocr, 'build_ocr_model', lambda _: pytest.fail('已完成的内容不重新发起识别'))
+    await ocr._convert(ocr._session_factory(db), folder, file.id, {})
+    db.refresh(file)
+    assert file.md_status == 'done'
+    assert '已识别的第 4 页' in file.extracted_text and '等待 OCR' not in file.extracted_text
+
+
+def test_legacy_done_with_unprocessed_pages_becomes_waiting_on_upgrade(db, scan, monkeypatch):
+    file, folder = scan
+    doc = scanned(2, 3, 4, legacy=True)
+    markdown = ocr.replace_page_section(doc.markdown, 2, '已识别的第二页')
+    service.write_markdown(folder, file.storage_path, markdown)
+    file.extracted_text = parsers.doc_from_markdown('pdf', markdown).to_json()
+    file.md_status = 'done'
+    db.commit()
+    monkeypatch.setattr(ocr, 'load_ocr_config', lambda _: {'model':'test'})
+    monkeypatch.setattr(ocr, '_spawn', lambda _: pytest.fail('升级不自动发送历史扫描页'))
+    for _ in range(2):
+        assert ocr.resume_pending(ocr._session_factory(db), folder) == 0
+        db.refresh(file)
+        cache = json.loads(file.extracted_text)
+        assert file.md_status == 'waiting' and cache['partial']
+        assert cache['ocr_pages'] == [3, 4] and len(cache['warnings']) == 1
+        assert '已识别的第二页' in cache['text']
+
+
+async def test_delete_stops_recognition_and_restore_is_resumable(db, scan, monkeypatch):
+    file, folder = scan
+    calls = []
+
+    async def recognize(_model, page):
+        calls.append(page)
+        if page == 3:
+            db.expire_all()
+            service.soft_delete(db, file.id)
+        return f'已识别的第 {page} 页'
+
+    monkeypatch.setattr(ocr, 'ocr_image', recognize)
+    await ocr._convert(ocr._session_factory(db), folder, file.id, {})
+    db.refresh(file)
+    assert file.deleted_at and calls == [2, 3]
+    restored = service.restore(db, file.id)
+    assert restored.md_status == 'waiting'
+    assert '已识别的第 2 页' in restored.extracted_text
+    assert json.loads(restored.extracted_text)['ocr_pages'] == [3, 4]
+
+
 async def test_cap_preserves_waiting_pages(db, scan, monkeypatch):
     file, folder = scan
 
@@ -127,6 +181,9 @@ def test_local_read_does_not_dispatch_and_start_sees_committed_file(tmp_path, mo
         res = c.get(f'/api/materials/{file["id"]}').raise_for_status().json()
         assert '印刷文字' in res['parts'][0]['text']
         assert c.get(path).json()['md_status'] == 'waiting' and not calls
+        assert c.get(path).json()['remaining_scan_pages'] == 2
+        page = c.post('/api/files/search',json={'kind':'attention'}).json()
+        assert page['items'][0]['remaining_scan_pages'] == 2
         assert c.post(path + '/reparse').status_code == 422
         assert c.get(path).json()['md_status'] == 'waiting'
         assert c.post(path + '/reparse').json()['md_status'] == 'pending'

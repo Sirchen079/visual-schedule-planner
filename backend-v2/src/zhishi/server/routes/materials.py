@@ -8,6 +8,7 @@ from zhishi.domain.library.reading_schemas import (
     DocumentResults,
     MaterialRead,
     MaterialSearch,
+    ReadingPosition,
 )
 from zhishi.server.deps import get_db
 
@@ -37,6 +38,11 @@ def search(request: Request, query: str = Query(min_length=1, max_length=200),
 @router.post('/search', response_model=DocumentResults)
 def find_documents(payload: DocumentQuery, request: Request, db: Session = Depends(get_db)):
     return call(reading.find_documents, db, storage_root=request.app.state.storage_root, **payload.model_dump())
+
+
+@router.put('/{file_id}/position', response_model=ReadingPosition)
+def save_position(file_id: int, body: ReadingPosition, db: Session = Depends(get_db)):
+    return call(reading.save_position, db, file_id, **body.model_dump())
 
 
 @router.get('/{file_id}', response_model=MaterialRead)

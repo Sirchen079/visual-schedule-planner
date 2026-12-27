@@ -10336,6 +10336,58 @@
         }
       }
     },
+    "/api/materials/{file_id}/position": {
+      "put": {
+        "tags": [
+          "materials"
+        ],
+        "summary": "Save Position",
+        "operationId": "save_position_api_materials__file_id__position_put",
+        "parameters": [
+          {
+            "name": "file_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "File Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReadingPosition"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadingPosition"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/materials/{file_id}": {
       "get": {
         "tags": [
@@ -15222,6 +15274,17 @@
             "title": "Md Status",
             "default": "none"
           },
+          "remaining_scan_pages": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Remaining Scan Pages"
+          },
           "uploaded_at": {
             "type": "string",
             "format": "date-time",
@@ -15251,6 +15314,13 @@
             "type": "array",
             "title": "Items"
           },
+          "positions": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ReadingPosition"
+            },
+            "type": "object",
+            "title": "Positions"
+          },
           "total": {
             "type": "integer",
             "title": "Total"
@@ -15263,6 +15333,7 @@
         "type": "object",
         "required": [
           "items",
+          "positions",
           "total",
           "offset"
         ],
@@ -19886,6 +19957,26 @@
           "title"
         ],
         "title": "RangeTaskItem"
+      },
+      "ReadingPosition": {
+        "properties": {
+          "part": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Part"
+          },
+          "revision": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Revision"
+          }
+        },
+        "type": "object",
+        "required": [
+          "part",
+          "revision"
+        ],
+        "title": "ReadingPosition"
       },
       "ReportBody": {
         "properties": {

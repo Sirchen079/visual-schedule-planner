@@ -12,6 +12,11 @@ class MaterialSummary(BaseModel):
     warnings: list[str]
 
 
+class ReadingPosition(BaseModel):
+    part: int = Field(gt=0)
+    revision: str = Field(pattern=r'^[a-f0-9]{64}$')
+
+
 class MaterialPart(BaseModel):
     part: int
     location: str

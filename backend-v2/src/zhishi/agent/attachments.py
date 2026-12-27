@@ -33,12 +33,16 @@ from pydantic_ai.messages import (
 from sqlalchemy.orm import Session
 
 from zhishi.adapters import mcp_client
+from zhishi.domain.library.media import (  # noqa: F401 -- public attachment API
+    MODALITIES,
+    detect_media,
+    media_type,
+)
 from zhishi.domain.models import AppSetting, MCPServer
 
 MAX_MEDIA_BYTES = 20 * 1024 * 1024
 MAX_VISION_TEXT = 16000
 VISION_SETTING_KEY = 'vision_mcp_config'
-MODALITIES = ('text', 'image', 'audio', 'video')
 TRANSPORT_MODALITIES = {
     'openai_compat': ['text', 'image', 'audio'],
     'openai_responses': ['text', 'image'],
@@ -46,17 +50,6 @@ TRANSPORT_MODALITIES = {
 }
 IMAGE_TYPES = {'image/png', 'image/jpeg', 'image/gif', 'image/webp'}
 AUDIO_TYPES = {'audio/wav', 'audio/mpeg'}
-_EXTENSIONS = {
-    '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
-    '.gif': 'image/gif', '.webp': 'image/webp', '.bmp': 'image/bmp',
-    '.svg': 'image/svg+xml', '.heic': 'image/heic', '.avif': 'image/avif',
-    '.wav': 'audio/wav', '.mp3': 'audio/mpeg', '.ogg': 'audio/ogg',
-    '.flac': 'audio/flac', '.m4a': 'audio/mp4', '.aac': 'audio/aac',
-    '.mp4': 'video/mp4', '.mov': 'video/quicktime', '.webm': 'video/webm',
-    '.avi': 'video/x-msvideo', '.mkv': 'video/x-matroska',
-}
-_ALIASES = {'image/jpg': 'image/jpeg', 'audio/x-wav': 'audio/wav',
-            'audio/wave': 'audio/wav', 'audio/mp3': 'audio/mpeg'}
 _TOKEN = re.compile(r'\{\{\s*([a-z_]+)\s*\}\}')
 _PLACEHOLDERS = {'image_data_url', 'image_path', 'filename', 'mime_type'}
 _SECRET_KEY = re.compile(r'api.?key|authorization|password|secret|token|headers|env', re.IGNORECASE)
@@ -127,21 +120,6 @@ def input_modalities(config) -> list[str]:
     if not isinstance(value, list) or any(x not in MODALITIES for x in value):
         return ['text']
     return [x for x in MODALITIES if x in value]
-
-
-def media_type(file) -> tuple[str, str]:
-    mime = (file.mime_type or '').split(';', 1)[0].strip().lower()
-    mime = _ALIASES.get(mime, mime)
-    if not mime.startswith(('image/', 'audio/', 'video/')):
-        mime = _EXTENSIONS.get(Path(file.original_name).suffix.lower(), mime)
-    kind = mime.split('/', 1)[0]
-    return (kind if kind in MODALITIES else 'text'), mime
-
-
-def detect_media(file) -> str | None:
-    """Return 'image', 'audio', 'video', or None BEFORE ensure_parsed is called."""
-    kind, _ = media_type(file)
-    return kind if kind != 'text' else None
 
 
 def _supports_binary(config, mime: str) -> bool:
@@ -397,7 +375,7 @@ async def read_attachment_with_vision(db: Session, storage_root: Path, file_id: 
     if kind not in ('image', 'audio', 'video'):
         return fail('该附件不是媒体文件')
     prefix = f'mcp__{server.id}__'
-    original = tool_name[len(prefix):] if tool_name.startswith(prefix) else tool_name
+    original = tool_name.removeprefix(prefix)
     if not original or not set(original) <= set(
             'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-'):
         return fail('tool_name 必须是视觉 MCP 服务器上的工具名（可带 mcp__{sid}__ 前缀）')

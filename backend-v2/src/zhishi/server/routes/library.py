@@ -6,9 +6,12 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
+from sqlalchemy import select
 from sqlalchemy.orm import Session, defer
 
 from zhishi.domain.library import service
+from zhishi.domain.library.media import detect_media
+from zhishi.domain.library.reading_schemas import ReadingPosition
 from zhishi.domain.library.schemas import FileQuery, LinkCreate, NotesEdit
 from zhishi.server.deps import get_db
 
@@ -30,6 +33,7 @@ class FileOut(BaseModel):
     resource_type: str              # file/link/video
     parse_status: str               # pending/parsed/failed/needs_vision
     md_status: str = 'none'         # none/done/waiting（待识别）/pending（识别中）/failed
+    remaining_scan_pages: int | None = None
     uploaded_at: datetime
 
 
@@ -39,14 +43,17 @@ class OkOut(BaseModel):
 
 class FilePage(BaseModel):
     items: list[FileOut]
+    positions: dict[int, ReadingPosition]
     total: int
     offset: int
 
 
 @router.post("/search", response_model=FilePage)
 def file_page(params: FileQuery, db: DbSession):
-    items, offset, total = service.file_page(db, params)
-    return {"items": [_file_dict(f) for f in items], "offset": offset, "total": total}
+    rows, offset, total = service.file_page(db, params)
+    positions = {file.id: {"part": part, "revision": rev} for file, rev, part, _ in rows if part and part > 1}
+    return {"items": [_file_dict(f, remaining) for f, _, _, remaining in rows],
+            "positions": positions, "offset": offset, "total": total}
 
 
 @router.post("", status_code=201, response_model=FileOut)
@@ -82,10 +89,12 @@ def task_files(task_id: int, db: DbSession):
 
 @router.get("/{file_id}", response_model=FileOut)
 def get_file(file_id: int, db: DbSession):
-    file = db.get(service.LibraryFile, file_id, options=[defer(service.LibraryFile.extracted_text)])
-    if not file or file.deleted_at:
+    f = service.LibraryFile
+    row = db.execute(select(f, service.remaining_scan_pages()).options(defer(f.extracted_text))
+                     .where(f.id == file_id, f.deleted_at.is_(None))).first()
+    if not row:
         raise HTTPException(404, "文件不存在")
-    return _file_dict(file)
+    return _file_dict(*row)
 
 
 @router.post("/{file_id}/download", response_class=FileResponse,
@@ -192,9 +201,12 @@ def detach(file_id: int, task_id: int, db: DbSession):
     return {"ok": True}
 
 
-def _file_dict(f):
+def _file_dict(f, remaining=None):
+    status = f.parse_status
+    if f.resource_type == 'file' and status in ('pending', 'failed') and (kind := detect_media(f)):
+        status = 'needs_vision' if kind == 'image' else 'needs_media'
     return {"id": f.id, "original_name": f.original_name, "storage_path": f.storage_path,
             "size": f.size, "mime_type": f.mime_type, "notes": f.notes,
             "source_url": f.source_url, "resource_type": f.resource_type,
-            "parse_status": f.parse_status, "md_status": getattr(f, 'md_status', 'none') or 'none',
+            "parse_status": status, "md_status": f.md_status or 'none', "remaining_scan_pages": remaining or None,
             "uploaded_at": f.uploaded_at}

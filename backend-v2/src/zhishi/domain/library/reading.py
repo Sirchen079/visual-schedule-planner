@@ -6,12 +6,13 @@ import json
 import re
 from pathlib import Path
 
-from sqlalchemy import delete, func, or_, select, tuple_
+from sqlalchemy import delete, func, or_, select, tuple_, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 
 from zhishi.adapters.parsers import PARSER_VERSION
 from zhishi.domain.library import service
+from zhishi.domain.library.media import detect_media
 from zhishi.domain.models import LibraryFile, MaterialChunk, MaterialIndex, ResearchSource
 from zhishi.infra.search_text import contains_text
 
@@ -27,6 +28,7 @@ class MaterialConflict(ValueError):
 def _info(index: MaterialIndex, name: str) -> dict:
     meta = json.loads(index.metadata_json)
     meta.pop('parser_version', None)
+    meta.pop('reading_part', None)
     return {'file_id':index.file_id, 'name':name, 'revision':index.revision, **meta}
 
 
@@ -35,12 +37,24 @@ def _current(index: MaterialIndex | None) -> bool:
     return bool(index and json.loads(index.metadata_json).get('parser_version') == PARSER_VERSION)
 
 
+def _unreadable(file) -> str:
+    if file.resource_type != 'file' and file.parse_status == 'pending':
+        return '仅保存了链接，可在“学习与研究”中获取网页正文。'
+    if file.resource_type == 'file' and file.parse_status != 'parsed':
+        media = detect_media(file)
+        if media == 'image' or file.parse_status == 'needs_vision':
+            return '图片没有可检索的文字。'
+        if media or file.parse_status == 'needs_media':
+            return '音视频附件没有可检索的文字。'
+    if file.parse_status == 'failed':
+        return '上次解析失败，请在资料库重新解析或上传可读的版本。'
+    return ''
+
+
 def _build(db: Session, file_id: int, storage_root: Path) -> MaterialIndex:
     file = service.get_file(db, file_id)
-    if file.parse_status == 'needs_media':
-        raise ValueError('音视频附件没有可检索的文字。')
-    if file.parse_status == 'failed':
-        raise ValueError('上次解析失败，请在资料库重新解析或上传可读的版本。')
+    if reason := _unreadable(file):
+        raise ValueError(reason)
     doc = service.ensure_parsed(db, file, storage_root=storage_root, allow_ocr=False)
     row = index_document(db, file_id, doc)
     db.commit()
@@ -88,6 +102,8 @@ def index_document(db: Session, file_id: int, doc) -> MaterialIndex:
         db.execute(delete(MaterialChunk).where(MaterialChunk.file_id == file_id))
         db.execute(insert(MaterialChunk), [{'file_id':file_id, 'part':i+1,
             'location':b['location'][:300], 'content':b['text']} for i,b in enumerate(blocks)])
+    elif saved := json.loads(row.metadata_json).get('reading_part'):
+        meta['reading_part'] = saved
     row.revision, row.metadata_json = revision, json.dumps(meta, ensure_ascii=False)
     return row
 
@@ -104,6 +120,20 @@ def part_read(row: MaterialChunk, revision: str, name: str) -> dict:
     return {'part':row.part, 'location':row.location, 'text':row.content,
             'citation':f'{name} · {row.location} · 片段 {row.part}',
             'target_path':f'/library?file={row.file_id}&part={row.part}&revision={revision}'}
+
+
+def save_position(db: Session, file_id: int, *, revision: str, part: int):
+    # Keep progress with the matching generation. A reparse removes it with the old chunks.
+    meta = MaterialIndex.metadata_json
+    result = db.execute(update(MaterialIndex).where(
+        MaterialIndex.file_id == file_id, MaterialIndex.revision == revision,
+        func.json_extract(meta, '$.total_parts') >= part,
+        select(LibraryFile.id).where(LibraryFile.id == file_id, LibraryFile.deleted_at.is_(None)).exists(),
+    ).values(metadata_json=func.json_set(meta, '$.reading_part', part)).execution_options(synchronize_session=False))
+    if not result.rowcount:
+        raise MaterialConflict('资料已更新或移到回收站，阅读位置未保存。', file_id)
+    db.commit()
+    return {'part':part, 'revision':revision}
 
 
 def read(db: Session, file_id: int, storage_root: Path, *, part: int = 1, count: int = 3,
@@ -139,7 +169,8 @@ def _terms(query: str) -> list[str]:
 
 
 def _scope(db, file_id, project_id):
-    stmt = (select(LibraryFile.id, LibraryFile.original_name, MaterialIndex)
+    stmt = (select(LibraryFile.id, LibraryFile.original_name, LibraryFile.resource_type,
+                   LibraryFile.mime_type, LibraryFile.parse_status, MaterialIndex)
             .outerjoin(MaterialIndex).where(LibraryFile.deleted_at.is_(None)))
     if file_id is not None:
         if not db.scalar(select(LibraryFile.id).where(LibraryFile.id == file_id, LibraryFile.deleted_at.is_(None))):
@@ -155,7 +186,11 @@ def _scope(db, file_id, project_id):
 
 def _index_batch(db, rows, storage_root):
     documents, errors = {}, []
-    for fid, name, index in rows:
+    for row in rows:
+        fid, name, index = row.id, row.original_name, row.MaterialIndex
+        if reason := _unreadable(row):
+            errors.append({'file_id':fid, 'name':name, 'error':reason})
+            continue
         try:
             if not _current(index):
                 index = _build(db, fid, storage_root)
@@ -195,7 +230,7 @@ def find_documents(db: Session, query: str, storage_root: Path, *, file_id: int 
     batch = db.execute(stmt.add_columns(func.count().over()).order_by(LibraryFile.id.desc())
                        .limit(BATCH)).all()
     remaining = batch[0][-1] if batch else 0
-    documents, errors = _index_batch(db, (row[:3] for row in batch), storage_root)
+    documents, errors = _index_batch(db, batch, storage_root)
 
     hits = []
     if documents:

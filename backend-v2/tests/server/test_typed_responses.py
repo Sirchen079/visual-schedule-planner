@@ -1,8 +1,10 @@
 """接口响应模型测试：OpenAPI 声明明确类型，序列化保留领域服务返回的字段。"""
-from datetime import date, datetime
+from datetime import datetime
 
 from fastapi.testclient import TestClient
 from pydantic_ai.models.test import TestModel
+
+from zhishi.infra.local_clock import local_now
 from zhishi.server.app import create_app
 
 # (path, method, status)——四域全部返回 JSON body 的读写端点
@@ -117,7 +119,7 @@ def test_file_payload_fields_survive_response_model(tmp_path):
                    files={"file": ("a.txt", b"hello", "text/plain")}).json()
         assert set(f) == {"id", "original_name", "storage_path", "size", "mime_type",
                           "notes", "source_url", "resource_type", "parse_status",
-                          "md_status", "uploaded_at"}
+                          "md_status", "remaining_scan_pages", "uploaded_at"}
         assert f["original_name"] == "a.txt" and f["resource_type"] == "file"
         link = c.post("/api/files/links",
                       json={"title": "文档", "url": "https://example.com/x"}).json()
@@ -223,8 +225,9 @@ def test_report_payload_fields_survive_response_model(tmp_path, monkeypatch):
     with TestClient(create_app(data_dir=tmp_path)) as c:
         with c.app.state.session_factory() as db:
             from zhishi.domain import reports as reports_mod
-            seeded = reports_mod.get_or_create_briefing(db, None, date.today())
-        today = date.today().isoformat()
+            day = local_now().date()
+            seeded = reports_mod.get_or_create_briefing(db, None, day)
+        today = day.isoformat()
         detail = c.get(f"/ai/reports/{seeded.id}")
         assert detail.status_code == 200
         detail = detail.json()
@@ -294,7 +297,7 @@ def test_notifications_payload_fields_survive_response_model(tmp_path):
     from zhishi.domain import notifications as notif_service
     from zhishi.domain.models import Task
     with TestClient(create_app(data_dir=tmp_path)) as c:
-        due = datetime(2026, 9, 1, 8, 0)   # 远离扫描窗口，后台 reminder-scan 不干扰
+        due = datetime.fromisoformat("2026-09-01T08:00:00")   # 远离扫描窗口，后台 reminder-scan 不干扰
         with c.app.state.session_factory() as db:
             db.add(Task(title="交作业", due_date=due, remind_offsets="[0]",
                         status="todo"))
@@ -509,7 +512,7 @@ def test_ai_misc_endpoints_payload_fields_survive_response_model(tmp_path, monke
         assert made.status_code == 201 and set(made.json()) == {"id"}
         sid = made.json()["id"]
 
-        import zhishi.adapters.mcp_client as mcp_client
+        from zhishi.adapters import mcp_client
 
         async def _ok_tools(row, timeout=None, use_cache=True):
             return [{"name": "t1", "description": "d", "input_schema": {},

@@ -16,7 +16,7 @@ import json
 import re
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import sessionmaker
 
 CONFIG_KEY = 'ocr_model_config'
@@ -145,8 +145,43 @@ def remaining_pages(snapshot: dict, markdown: str) -> list[int]:
     # 2.35 及更早版本在首个成功页回填时丢失了剩余页码，仍有原始的扫描页占位。
     pages = snapshot.get('ocr_pages') or []
     if pages:
-        return pages
+        # A shutdown can fall between replacing the Markdown and committing the database.
+        done = {int(n) for n in re.findall(r'^## 第 (\d+) 页（扫描页 · OCR）$', markdown, re.MULTILINE)}
+        return [page for page in pages if page not in done]
     return [int(n) for n in re.findall(r'^## 第 (\d+) 页（扫描页）\n\n（此页为扫描图像，等待 OCR 识别）', markdown, re.MULTILINE)]
+
+
+def recover_legacy_pages(db, storage_root: Path) -> None:
+    """2.35 中断后可能把未完成的 PDF 误标为 done。只修复本地状态，等用户选择继续。"""
+    from zhishi.domain import settingsvc
+    from zhishi.domain.library.service import markdown_path
+    from zhishi.domain.models import LibraryFile
+
+    marker = 'library.recovered_scan_pages.v1'
+    if settingsvc.get_setting(db, marker):
+        return
+    stmt = select(LibraryFile).where(
+        LibraryFile.md_status == 'done', LibraryFile.resource_type == 'file',
+        LibraryFile.original_name.ilike('%.pdf'),
+        func.instr(LibraryFile.extracted_text, '此页为扫描图像，等待 OCR 识别') > 0,
+    )
+    for file in db.scalars(stmt):
+        path = markdown_path(storage_root, file.storage_path)
+        if path.parent != storage_root.resolve() or not path.is_file():
+            continue
+        try:
+            snapshot = json.loads(file.extracted_text)
+            if snapshot.get('kind') != 'pdf':
+                continue
+            pages = remaining_pages(snapshot, path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            continue
+        if pages:
+            snapshot.update(partial=True, ocr_pages=pages)
+            snapshot.setdefault('warnings', []).append(f'还有 {len(pages)} 个扫描页未识别。')
+            file.extracted_text = json.dumps(snapshot, ensure_ascii=False)
+            file.md_status = 'waiting'
+    settingsvc.set_setting(db, marker, '1')
 
 
 async def _convert(factory, storage_root: Path, file_id: int, cfg: dict) -> None:
@@ -176,6 +211,9 @@ async def _convert(factory, storage_root: Path, file_id: int, cfg: dict) -> None
             warnings = [w for w in snapshot.get('warnings', [])
                         if '扫描页' not in w and 'OCR 未完成' not in w]
             if not pages:
+                if snapshot.get('ocr_pages'):
+                    doc = doc_from_markdown('pdf', markdown, warnings=warnings)
+                    file.extracted_text = doc.to_json()
                 file.md_status = 'done'
                 db.commit()
                 return
@@ -227,6 +265,7 @@ def resume_pending(session_factory, storage_root: Path) -> int:
     from zhishi.domain.models import LibraryFile
     resumed = 0
     with session_factory() as db:
+        recover_legacy_pages(db, storage_root)
         pending_ids = list(db.scalars(select(LibraryFile.id).where(
             LibraryFile.md_status == 'pending', LibraryFile.deleted_at.is_(None))))
         cfg = load_ocr_config(db)
