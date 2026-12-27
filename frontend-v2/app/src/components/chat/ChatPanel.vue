@@ -87,6 +87,7 @@ const scroller = ref<HTMLElement | null>(null)
 
 // 在内容更新前判断用户是否在底部，避免长回复或审批卡刚插入就把视口留在上方。
 const readingEarlier = ref(false)
+let followedEnd = 0
 const firstPending = computed(() => ownsRun.value ? run.approvalLedger.find(a => !a.outcome)?.actionId : null)
 function destination(el: HTMLElement) {
   const pending = el.querySelector<HTMLElement>('.approve:not([data-resolved]), .question-card[data-pending]')
@@ -97,11 +98,17 @@ function destination(el: HTMLElement) {
 }
 function trackScroll() {
   const el = scroller.value
-  if (el && props.visible) readingEarlier.value = destination(el) - el.scrollTop > 72
+  if (!el || !props.visible) return
+  // Markdown 载入会先改变滚动范围，再触发尺寸观察。只在原来的范围里判断是否主动翻阅。
+  if (!readingEarlier.value && el.scrollHeight - el.clientHeight !== followedEnd) return
+  readingEarlier.value = destination(el) - el.scrollTop > 72
 }
 function latest() {
   const el = scroller.value
-  if (el) el.scrollTop = destination(el)
+  if (el) {
+    el.scrollTop = destination(el)
+    followedEnd = el.scrollHeight - el.clientHeight
+  }
   readingEarlier.value = false
 }
 async function earlier() {
@@ -132,6 +139,7 @@ useResizeObserver([scroller, threadItems], () => {
 })
 watch(() => conv.activeId, () => {
   listOpen.value = false
+  followedEnd = 0
   readingEarlier.value = false
 })
 watch(() => props.visible, visible => {
@@ -197,7 +205,7 @@ const headStatus = computed<'' | 'running' | 'approval' | 'input'>(() =>
     </div>
     <p v-if="conv.loading || conv.initializing" class="context-state">正在加载会话…</p>
     <div class="reading">
-      <div class="thread" ref="scroller" @scroll.passive="trackScroll">
+      <div class="thread" :class="{ following: !readingEarlier }" ref="scroller" @scroll.passive="trackScroll">
         <div ref="threadItems">
           <button v-if="conv.hasEarlier" class="earlier" :disabled="conv.loadingEarlier" @click="earlier">
             {{ conv.loadingEarlier ? '正在加载…' : '查看更早的消息' }}
@@ -345,6 +353,7 @@ const headStatus = computed<'' | 'running' | 'approval' | 'input'>(() =>
   overflow-y: auto;
   padding: 18px 24px 8px;
 }
+.thread.following { overflow-anchor: none; }
 .jump { position: relative; height: 0; display: flex; justify-content: center; }
 .jump button {
   position: absolute; bottom: 8px; display: inline-flex; align-items: center; gap: 5px;
