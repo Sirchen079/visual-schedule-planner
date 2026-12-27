@@ -12750,6 +12750,20 @@
             "title": "Attachment Ids",
             "default": []
           },
+          "attachment_names": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Attachment Names"
+          },
           "plan_mode": {
             "type": "boolean",
             "title": "Plan Mode",

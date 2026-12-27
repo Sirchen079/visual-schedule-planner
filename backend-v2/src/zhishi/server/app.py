@@ -148,7 +148,9 @@ def create_app(data_dir: Path | None = None, port: int | None = None) -> FastAPI
 
         with app.state.session_factory() as session:
             from zhishi.domain import onboarding
+            from zhishi.domain.library.service import reserve_draft_ids
             onboarding.initialize(session, new_database=new_database)
+            reserve_draft_ids(session)
             from zhishi.agent.prompts import seed_builtin_skills
             seed_builtin_skills(session)   # 幂等：内置技能随版本更新，保留用户 enabled 选择
             from zhishi.agent.session_store import recover_interrupted

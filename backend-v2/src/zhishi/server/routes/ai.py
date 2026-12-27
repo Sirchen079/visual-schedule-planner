@@ -198,6 +198,7 @@ class ChatBody(BaseModel):
     research_project_id: int | None = Field(default=None, gt=0)
     conversation_id: int | None = None
     attachment_ids: list[int] = []          # 对话附件：解析文本注入模型输入
+    attachment_names: dict[int, str] | None = None
     plan_mode: bool = False                 # 计划模式：只读工具 + propose_plan
     brainstorm_mode: bool = False          # 头脑风暴：只读调研与多轮提问
 
@@ -588,6 +589,7 @@ def _schedule_auto_title(session_factory, conversation_id: int, model) -> None:
 
 async def _start_run(app, *, message: str, conversation_id: int | None,
                      attachment_ids: list[int] | None = None,
+                     attachment_names: dict[int, str] | None = None,
                      plan_mode: bool = False, research_project_id: int | None = None,
                      brainstorm_mode: bool = False) -> StreamingResponse:
     """chat 与计划批准共用：并发锁/session/模型/runtime/SSE 组装一致。"""
@@ -608,6 +610,15 @@ async def _start_run(app, *, message: str, conversation_id: int | None,
     try:
         if conversation_id is not None and db.get(AIConversation, conversation_id) is None:
             raise HTTPException(404, '会话不存在，请重新选择会话')
+        if attachment_ids:
+            from zhishi.domain.models import LibraryFile
+            names = dict(db.execute(select(LibraryFile.id, LibraryFile.original_name).where(
+                LibraryFile.id.in_(attachment_ids), LibraryFile.deleted_at.is_(None))).all())
+            for fid in attachment_ids:
+                expected = (attachment_names or {}).get(fid)
+                if fid not in names or (expected is not None and names[fid] != expected):
+                    label = expected or f'#{fid}'
+                    raise HTTPException(422, f'附件“{label}”已移除或变更。请从回收站恢复，或移除该附件后重新选择。')
         latest = db.scalar(select(AIRun).where(AIRun.conversation_id==conversation_id)
                            .order_by(AIRun.created_at.desc())) if conversation_id is not None else None
         if latest and latest.status in ('awaiting_approval', 'awaiting_input') and not _batch_consumed(db, {latest.run_id}):
@@ -674,6 +685,7 @@ async def chat_stream(body: ChatBody, request: Request):
     return await _start_run(request.app, message=body.message,
                             conversation_id=body.conversation_id,
                             attachment_ids=body.attachment_ids,
+                            attachment_names=body.attachment_names,
                             plan_mode=body.plan_mode, research_project_id=body.research_project_id,
                             brainstorm_mode=body.brainstorm_mode)
 

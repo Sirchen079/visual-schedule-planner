@@ -8,11 +8,12 @@ from sqlalchemy.orm import Session
 from zhishi.adapters.web_services import KEY_REF_SETTING
 from zhishi.agent import ocr
 from zhishi.domain import onboarding, settingsvc
+from zhishi.domain.library.service import LAST_REMOVED
 from zhishi.domain.models import AppSetting
 from zhishi.server.deps import get_db
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
-_SERVICE_SETTINGS = {ocr.CONFIG_KEY, KEY_REF_SETTING}
+_SERVICE_SETTINGS = {ocr.CONFIG_KEY, KEY_REF_SETTING, LAST_REMOVED, 'library.recovered_scan_pages.v1'}
 
 
 @router.get('/onboarding', response_model=onboarding.OnboardingState)

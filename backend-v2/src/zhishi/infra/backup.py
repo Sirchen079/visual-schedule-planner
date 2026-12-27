@@ -24,6 +24,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from zhishi import __version__
 from zhishi.domain import settingsvc
 from zhishi.domain.focus.timeline import finish
+from zhishi.domain.library.service import LAST_REMOVED
 from zhishi.domain.models import Base
 from zhishi.infra.database import create_all, make_engine
 
@@ -34,7 +35,7 @@ _TABLES = {name: list(table.columns.keys()) for name, table in Base.metadata.tab
            if name not in _LOCAL}
 _TABLES["sqlite_sequence"] = ["name", "seq"]
 _PREFERENCES = (set(settingsvc.DEFAULTS) - {"feature_autopilot_enabled"}
-                | {"ui.onboarding.v1", "ui.theme", "ui.chat_collapsed", "task_reminder_scan_at"})
+                | {"ui.onboarding.v1", "ui.theme", "ui.chat_collapsed", "task_reminder_scan_at", LAST_REMOVED})
 _SUMMARY = ("tasks", "events", "journal_entries", "journal_drafts", "ledger_entries",
             "ai_conversations", "habits", "goals", "research_projects", "library_files")
 

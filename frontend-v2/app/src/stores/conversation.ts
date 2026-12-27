@@ -337,9 +337,9 @@ export const useConversationStore = defineStore('conversation', {
     async dispatchMessage(message: string, opts: SendMessageOptions = {}): Promise<boolean> {
       const run = useRunStore()
       const version = this.viewVersion, conversationId = this.activeId
-      // 直发路径 opts.attachmentIds 即整个附件盘（与原行为一致）；排队续发传 []，不动用户的附件盘
+      // 只回显、清理本次明确选中的附件。排队续发和黑板报错都不带附件。
       const attachments = this.draftAttachments
-        .filter(a => !opts.attachmentIds || opts.attachmentIds.includes(a.id))
+        .filter(a => opts.attachmentIds?.includes(a.id))
         .map(a => ({ ...a }))
       this.sending = true
       this.error = null
@@ -351,7 +351,8 @@ export const useConversationStore = defineStore('conversation', {
           this.applyLatest(history)
         }
         this.stageSentEcho(attachments)
-        await run.sendMessage(message, { ...opts, conversationId, onConversationStarted: id => {
+        const attachmentNames = Object.fromEntries(attachments.map(a => [a.id, a.name]))
+        await run.sendMessage(message, { ...opts, attachmentNames, conversationId, onConversationStarted: id => {
           this.brainstormModes[String(id)] = opts.brainstormMode ?? false
           if (conversationId === null) delete this.brainstormModes.new
           accepted = true

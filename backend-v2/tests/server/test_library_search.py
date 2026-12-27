@@ -217,3 +217,65 @@ def test_reading_position_matches_the_saved_version_and_survives_restore(client)
     assert page(c)['positions'] == {str(fid):position}
     c.post(route+'/reparse').raise_for_status()
     assert page(c)['positions'] == {}
+
+
+def test_deleted_attachment_never_points_to_another_upload_or_link(client):
+    c = client
+    one = add(c, '周报.txt')
+    two = add(c, '周报.txt')
+    for row in (two, one):
+        path = f'/api/files/{row["id"]}'
+        c.delete(path).raise_for_status()
+        assert c.post('/ai/chat/stream', json={'message':'核对', 'attachment_ids':[row['id']]}).status_code == 422
+        c.delete(path+'/purge').raise_for_status()
+    assert 'library.last_removed_id' not in c.get('/api/settings').json()
+    assert c.put('/api/settings',json={'settings':{'library.last_removed_id':'0'}}).status_code == 400
+    new = add(c, '周报.txt')
+    assert new['id'] > two['id']
+    reply = c.post('/ai/chat/stream', json={'message':'核对', 'attachment_ids':[two['id'],new['id']],
+                                           'attachment_names':{str(two['id']):'周报.txt'}})
+    assert reply.status_code == 422 and '周报.txt' in reply.json()['detail']
+    mismatch = c.post('/ai/chat/stream', json={'message':'核对', 'attachment_ids':[new['id']],
+                                               'attachment_names':{str(new['id']):'旧文件.txt'}})
+    assert mismatch.status_code == 422 and '旧文件.txt' in mismatch.json()['detail']
+    assert c.get('/ai/conversations').json() == []
+    c.delete(f'/api/files/{new["id"]}').raise_for_status()
+    c.delete(f'/api/files/{new["id"]}/purge').raise_for_status()
+    link = c.post('/api/files/links',json={'title':'资料','url':'https://example.org/'}).raise_for_status().json()
+    assert link['id'] > new['id']
+
+
+def test_legacy_attachment_numbers_survive_restart_and_portable_backup(tmp_path):
+    from pathlib import Path
+
+    from zhishi.infra import backup
+    with TestClient(create_app(data_dir=tmp_path)) as c:
+        for surface, fid in (('main',99), ('widget',112)):
+            draft = {'text':'检查','attachments':[{'id':fid,'name':'已删除的附件.pdf'}]}
+            body = {'revision':0,'state':{'drafts':{'new':draft}}}
+            c.put(f'/ai/workspaces/{surface}',json=body).raise_for_status()
+    with TestClient(create_app(data_dir=tmp_path)) as c:
+        row = add(c, '已删除的附件.pdf')
+        assert row['id'] > 112
+        c.delete(f'/api/files/{row["id"]}').raise_for_status()
+        c.delete(f'/api/files/{row["id"]}/purge').raise_for_status()
+    info = backup.create_backup(tmp_path/'v2', tmp_path)
+    restored = backup.restore_copy(tmp_path, Path(info['path']))
+    with TestClient(create_app(data_dir=tmp_path/restored['id'])) as c:
+        assert add(c, '已删除的附件.pdf')['id'] > row['id']
+        for surface, fid in (('main',99), ('widget',112)):
+            saved = c.get(f'/ai/workspaces/{surface}').json()['state']['drafts']['new']
+            assert saved == {'text':'检查','attachments':[{'id':fid,'name':'已删除的附件.pdf'}]}
+            assert c.get(f'/api/files/{fid}').status_code == 404
+
+
+def test_concurrent_uploads_keep_distinct_numbers_after_purge(client):
+    from concurrent.futures import ThreadPoolExecutor
+
+    c = client
+    row = add(c, '最早的记录.txt')
+    c.delete(f'/api/files/{row["id"]}').raise_for_status()
+    c.delete(f'/api/files/{row["id"]}/purge').raise_for_status()
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        ids = list(pool.map(lambda i: add(c, f'并行附件 {i}.txt')['id'], range(12)))
+    assert len(set(ids)) == 12 and min(ids) > row['id']

@@ -45,12 +45,13 @@ def register_source(db: Session, project_id: int, url: str, title: str = '', *,
 def _library_snapshot(db: Session, source: ResearchSource, project_title: str, document) -> int:
     from zhishi.adapters.parsers import Blocks, ParsedDoc
     from zhishi.domain.library.reading import index_document
+    from zhishi.domain.library.service import next_file_id
     doc = ParsedDoc(kind='text', text=document.text[:8000], partial=document.partial, warnings=document.warnings)
     Blocks(doc).add('网页正文', document.text)
     snapshot = doc.to_json()
     # Content-addressed immutable snapshots preserve old citations and user metadata.
     storage_key = 'zhishi:web-snapshot:' + hashlib.sha256((source.url + '\n' + snapshot).encode()).hexdigest()
-    db.execute(insert(LibraryFile).values(original_name=source.title[:255], storage_path=storage_key,
+    db.execute(insert(LibraryFile).values(id=next_file_id(), original_name=source.title[:255], storage_path=storage_key,
         source_url=source.url, resource_type='link', mime_type='text/uri-list',
         notes=f'学习/研究项目：{project_title}\n正文获取于 {datetime.now()}',
         parse_status='parsed', extracted_text=snapshot).on_conflict_do_nothing(index_elements=['storage_path']))

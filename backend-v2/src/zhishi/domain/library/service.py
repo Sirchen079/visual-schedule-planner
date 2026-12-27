@@ -11,12 +11,13 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 from fastapi import UploadFile
-from sqlalchemy import case, func, or_, select, update
+from sqlalchemy import Integer, case, cast, func, or_, select, update
+from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session, defer, selectinload
 
 from zhishi.domain.library.media import MEDIA_EXTENSIONS
 from zhishi.domain.library.schemas import FileQuery, LinkCreate
-from zhishi.domain.models import LibraryFile, MaterialIndex, Task
+from zhishi.domain.models import AIWorkspace, AppSetting, LibraryFile, MaterialIndex, Task
 from zhishi.infra.local_clock import local_now
 from zhishi.infra.search_text import contains_text
 
@@ -38,11 +39,39 @@ def _unique_path(storage_root: Path, filename: str) -> Path:
     return storage_root / f"{stem[:100]}_{digest}.{ext[:20]}" if dot else storage_root / f"{safe[:100]}_{digest}"
 
 
+LAST_REMOVED = 'library.last_removed_id'
+
+
+def next_file_id():
+    # SQLite can reuse the largest deleted rowid. Compute this inside each INSERT, including on
+    # databases created before 2.36, without rebuilding a library full of extracted text.
+    latest = select(func.max(LibraryFile.id)).scalar_subquery()
+    removed = select(cast(AppSetting.value, Integer)).where(AppSetting.key == LAST_REMOVED).scalar_subquery()
+    return func.max(func.coalesce(latest, 0), func.coalesce(removed, 0)) + 1
+
+
+def reserve_file_id(db: Session, file_id: int) -> None:
+    db.execute(insert(AppSetting).values(key=LAST_REMOVED, value=str(file_id))
+               .on_conflict_do_update(index_elements=['key'], set_={'value': str(file_id)},
+                                      where=cast(AppSetting.value, Integer) < file_id))
+
+
+def reserve_draft_ids(db: Session) -> None:
+    # Older backups can contain drafts whose attachments were already purged.
+    current = db.scalar(select(func.max(LibraryFile.id))) or 0
+    highest = max((a['id'] for raw in db.scalars(select(AIWorkspace.state_json))
+                   for draft in json.loads(raw).get('drafts', {}).values()
+                   for a in draft.get('attachments', [])), default=0)
+    if highest > current:
+        reserve_file_id(db, highest)
+        db.commit()
+
+
 def save_upload(db: Session, *, storage_root: Path, upload: UploadFile, notes: str = "") -> LibraryFile:
     data = upload.file.read()
     path = _unique_path(storage_root, upload.filename or "unnamed")
     path.write_bytes(data)
-    row = LibraryFile(original_name=upload.filename or "unnamed",
+    row = LibraryFile(id=next_file_id(), original_name=upload.filename or "unnamed",
                       storage_path=str(path.relative_to(storage_root.parent)),
                       size=len(data), mime_type=upload.content_type or "application/octet-stream",
                       content_sha256=hashlib.sha256(data).hexdigest(),
@@ -57,7 +86,7 @@ def save_local_file(db: Session, *, storage_root: Path, source: Path, notes: str
     path = _unique_path(storage_root, source.name)
     data = source.read_bytes()
     path.write_bytes(data)
-    row = LibraryFile(original_name=source.name,
+    row = LibraryFile(id=next_file_id(), original_name=source.name,
                       storage_path=str(path.relative_to(storage_root.parent)),
                       size=len(data), content_sha256=hashlib.sha256(data).hexdigest(), notes=notes)
     db.add(row)
@@ -83,7 +112,7 @@ def save_link(db: Session, *, commit: bool = True, **fields) -> LibraryFile:
         if existing.deleted_at:
             raise ValueError("此链接已在回收站，可直接恢复。")
         raise ValueError("此链接已保存，可在资料库按网址查找。")
-    row = LibraryFile(original_name=payload.title, storage_path=payload.url, size=0,
+    row = LibraryFile(id=next_file_id(), original_name=payload.title, storage_path=payload.url, size=0,
                       mime_type="text/uri-list", notes=payload.notes,
                       source_url=payload.url, resource_type=payload.resource_type)
     db.add(row)
@@ -191,6 +220,7 @@ def purge(db: Session, file_id: int, *, storage_root: Path | None = None) -> Non
     # 走集合 remove 保持 ORM 关联行删除与内存一致
     for t in db.scalars(select(Task).where(Task.files.any(LibraryFile.id == file_id))):
         t.files.remove(row)
+    reserve_file_id(db, file_id)
     db.delete(row)
     db.commit()
 

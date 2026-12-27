@@ -12,6 +12,30 @@ beforeEach(() => setActivePinia(createPinia()))
 afterEach(() => { useRunStore().reset(null); vi.unstubAllGlobals() })
 
 describe('durable sessions and late asynchronous responses', () => {
+  it('identifies each attachment and keeps the draft on a stale reference', async () => {
+    const conv = useConversationStore()
+    conv.draftText = '核对图表'
+    conv.draftAttachments = [{id: 7, name: '原始数据.csv'}]
+    const send = vi.fn(async (_url: string, _opts: RequestInit) => json({detail: '附件“原始数据.csv”已移除或变更。'}, 422))
+    vi.stubGlobal('fetch', send)
+    await conv.sendMessage(conv.draftText, {attachmentIds: [7]})
+    expect(JSON.parse(String(send.mock.calls[0][1].body))).toMatchObject({
+      attachment_ids: [7], attachment_names: {7: '原始数据.csv'},
+    })
+    expect(useRunStore().error?.message).toContain('已移除')
+    expect(conv.attachmentIds).toEqual([7])
+    expect(conv.draftText).toBe('核对图表')
+  })
+  it('sends a board repair request without consuming unsent files', async () => {
+    const conv = useConversationStore()
+    conv.draftText = '未发送'
+    conv.draftAttachments = [{id: 7, name: '数据.csv'}]
+    vi.stubGlobal('fetch', vi.fn(async () => stream(3)))
+    await conv.sendMessage('请修复黑板')
+    expect(conv.sentEchoAttachments).toEqual([])
+    expect(conv.attachmentIds).toEqual([7])
+    expect(conv.draftText).toBe('未发送')
+  })
   it('reuses saved messages while idle and reloads updates from another window', async () => {
     const conv = useConversationStore()
     conv.activeId = 12

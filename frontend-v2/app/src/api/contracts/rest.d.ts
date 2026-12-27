@@ -3961,6 +3961,10 @@ export interface components {
              * @default []
              */
             attachment_ids?: number[];
+            /** Attachment Names */
+            attachment_names?: {
+                [key: string]: string;
+            } | null;
             /**
              * Plan Mode
              * @default false
