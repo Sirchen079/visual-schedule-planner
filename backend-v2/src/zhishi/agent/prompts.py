@@ -134,7 +134,7 @@ BUILTIN_SKILLS = {
         """- 习惯打卡用 check_in_habit；关联 KR（habit_checkins 类）进度自动滚动。
 - 手动型 KR 进度用 update_kr_progress 更新。
 - 日记一天一篇。write_journal 会替换该日全文，省略心情会保留原值。仅在用户明确要求时重写已有日记。
-- 专注计时 start_timer/stop_timer；给复盘建议前先 get_time_stats。
+- 专注计时 start_timer/stop_timer，关联已有任务时传 task_id。给复盘建议前先 get_time_stats，用 through 和 days 对齐用户指定的自然日或周。
 - 文字说不清的图示/演示/可视化，用 show_blackboard 生成自包含 HTML（内联样式、不引外部资源）上「黑板」。"""
     ),
 }

@@ -15,8 +15,8 @@ import { http } from './http'
 
 export type FocusKind = 'focus' | 'break'
 
-/** 计时记录 = 生成 TimeLogOut。kind 后端为自由串，实际取值 focus|break。 */
 export type FocusLog = components['schemas']['TimeLogOut']
+export type FocusInput = components['schemas']['LogInput']
 
 /** 统计 = 生成 FocusStatsOut（by_day/by_task 项见 ByDayItem/ByTaskItem）。 */
 export type FocusStats = components['schemas']['FocusStatsOut']
@@ -24,11 +24,7 @@ export type FocusStats = components['schemas']['FocusStatsOut']
 /** POST /stop 时无进行中计时的回包 = 生成 FocusStopMissOut（有则直接返回结账后的 FocusLog）。 */
 export type FocusStopMiss = components['schemas']['FocusStopMissOut']
 
-export interface FocusStartBody {
-  task_id?: number | null
-  task_title?: string
-  kind?: FocusKind
-}
+export type FocusStartBody = components['schemas']['TimerStart']
 
 export function startFocus(body: FocusStartBody): Promise<FocusLog> {
   return http.post('/api/focus/start', body)
@@ -42,8 +38,16 @@ export function getCurrentFocus(): Promise<FocusLog | null> {
   return http.get('/api/focus/current')
 }
 
-export function listFocusLogs(days = 7, taskId?: number): Promise<FocusLog[]> {
-  return http.get('/api/focus/logs', { days, task_id: taskId })
+export function listFocusLogs(days = 7, taskId?: number, through?: string): Promise<FocusLog[]> {
+  return http.get('/api/focus/logs', { days, task_id: taskId, through })
+}
+
+export function pauseFocus(logId: number, paused: boolean): Promise<FocusLog> {
+  return http.put(`/api/focus/logs/${logId}/pause`, { paused })
+}
+
+export function saveFocusLog(data: FocusInput, id?: number): Promise<FocusLog> {
+  return id ? http.put(`/api/focus/logs/${id}`, data) : http.post('/api/focus/logs', data)
 }
 
 /** 删除一条计时记录（204）；该条仍在进行中时后端 409（按 http 层惯例抛 HttpError，交给 store 捕获）。 */

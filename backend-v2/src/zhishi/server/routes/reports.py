@@ -2,22 +2,35 @@
 from __future__ import annotations
 
 from datetime import date
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from zhishi.domain import reports
+from zhishi.domain import reports, review
 from zhishi.domain.models import AIReport
+from zhishi.infra.local_clock import local_now
 from zhishi.server.deps import get_db
 from zhishi.server.routes.ai import _enabled_config
+
+DbSession = Annotated[Session, Depends(get_db)]
 
 router = APIRouter(prefix="/ai", tags=["ai"])
 
 
 class ReportBody(BaseModel):
     target_date: date | None = None   # 缺省 = 今天
+    local: bool = False
+
+
+class ReportSearch(BaseModel):
+    q: str = ""
+    report_type: str | None = None
+    before_id: int | None = None
+    day: date | None = None
+    limit: int = 50
 
 
 class ReportOut(BaseModel):
@@ -41,11 +54,22 @@ def _out(r: AIReport) -> dict:
             "created_at": r.created_at.isoformat()}
 
 
+@router.get("/review", response_model=review.Review)
+def local_review(report_type: review.ReviewKind, target_date: date,
+                 db: DbSession):
+    return review.overview(db, report_type, target_date)
+
+
+@router.post("/reports/search", response_model=list[ReportOut])
+def search_reports(body: ReportSearch, response: Response, db: DbSession):
+    response.headers["Cache-Control"] = "no-store"
+    return _list(db, body)
+
+
 @router.post("/reports/{report_type}", response_model=ReportOut)
-def create_report(report_type: str, body: ReportBody | None = None,
-                  db: Session = Depends(get_db)):
-    cfg = _enabled_config(db)   # 无启用配置 → 400
-    target = body.target_date if (body and body.target_date) else date.today()
+def create_report(report_type: str, db: DbSession, body: ReportBody | None = None):
+    cfg = None if body and body.local else _enabled_config(db)
+    target = body.target_date if (body and body.target_date) else local_now().date()
     try:
         row = reports.generate(db, cfg, report_type, target)
     except ValueError as exc:          # report_type 非法 / 缺 API key
@@ -56,22 +80,32 @@ def create_report(report_type: str, body: ReportBody | None = None,
 
 
 @router.get("/reports", response_model=list[ReportOut])
-def list_reports(report_type: str | None = None, limit: int = 50,
-                 db: Session = Depends(get_db)):
-    stmt = select(AIReport).order_by(AIReport.id.desc()).limit(max(1, min(limit, 200)))
-    if report_type:
-        stmt = stmt.where(AIReport.report_type == report_type)
+def list_reports(db: DbSession, report_type: str | None = None, limit: int = 50,
+                 before_id: int | None = None, day: date | None = None):
+    return _list(db, ReportSearch(report_type=report_type, limit=limit, before_id=before_id, day=day))
+
+
+def _list(db: Session, filters: ReportSearch):
+    stmt = select(AIReport).order_by(AIReport.id.desc()).limit(max(1, min(filters.limit, 200)))
+    if filters.report_type:
+        stmt = stmt.where(AIReport.report_type == filters.report_type)
+    if filters.before_id is not None:
+        stmt = stmt.where(AIReport.id < filters.before_id)
+    if filters.day is not None:
+        stmt = stmt.where(AIReport.period_start <= filters.day, AIReport.period_end >= filters.day)
+    if term := filters.q.strip().lower():
+        stmt = stmt.where(review.matches(term))
     return [_out(r) for r in db.scalars(stmt)]
 
 
 @router.get("/briefing/today", response_model=ReportOut)
-def today_briefing(db: Session = Depends(get_db)):
+def today_briefing(db: DbSession):
     """幂等取当日晨报；无配置或 AI 失败自动降级规则文案，恒 200。"""
-    return _out(reports.get_or_create_briefing(db, reports.enabled_config(db), date.today()))
+    return _out(reports.get_or_create_briefing(db, reports.enabled_config(db), local_now().date()))
 
 
 @router.get("/reports/{report_id}", response_model=ReportOut)
-def report_detail(report_id: int, db: Session = Depends(get_db)):
+def report_detail(report_id: int, db: DbSession):
     row = db.get(AIReport, report_id)
     if row is None:
         raise HTTPException(404, "报告不存在")
@@ -79,7 +113,7 @@ def report_detail(report_id: int, db: Session = Depends(get_db)):
 
 
 @router.delete("/reports/{report_id}", status_code=204)
-def delete_report(report_id: int, db: Session = Depends(get_db)):
+def delete_report(report_id: int, db: DbSession):
     row = db.get(AIReport, report_id)
     if row is None:
         raise HTTPException(404, "报告不存在")

@@ -253,7 +253,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/TaskRead"
+                  "$ref": "#/components/schemas/TaskDetailRead"
                 }
               }
             }
@@ -3324,6 +3324,58 @@
         }
       }
     },
+    "/api/focus/logs/{log_id}/pause": {
+      "put": {
+        "tags": [
+          "focus"
+        ],
+        "summary": "Pause",
+        "operationId": "pause_api_focus_logs__log_id__pause_put",
+        "parameters": [
+          {
+            "name": "log_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Log Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TimerPause"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TimeLogOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/focus/current": {
       "get": {
         "tags": [
@@ -3367,6 +3419,8 @@
             "required": false,
             "schema": {
               "type": "integer",
+              "maximum": 3660,
+              "minimum": 1,
               "default": 7,
               "title": "Days"
             }
@@ -3386,6 +3440,23 @@
               ],
               "title": "Task Id"
             }
+          },
+          {
+            "name": "through",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Through"
+            }
           }
         ],
         "responses": {
@@ -3399,6 +3470,45 @@
                     "$ref": "#/components/schemas/TimeLogOut"
                   },
                   "title": "Response Logs Api Focus Logs Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "focus"
+        ],
+        "summary": "Add Log",
+        "operationId": "add_log_api_focus_logs_post",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LogInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TimeLogOut"
                 }
               }
             }
@@ -3430,8 +3540,27 @@
             "required": false,
             "schema": {
               "type": "integer",
+              "maximum": 3660,
+              "minimum": 1,
               "default": 7,
               "title": "Days"
+            }
+          },
+          {
+            "name": "through",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Through"
             }
           }
         ],
@@ -3460,12 +3589,61 @@
       }
     },
     "/api/focus/logs/{log_id}": {
+      "put": {
+        "tags": [
+          "focus"
+        ],
+        "summary": "Update Log",
+        "operationId": "update_log_api_focus_logs__log_id__put",
+        "parameters": [
+          {
+            "name": "log_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Log Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LogInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TimeLogOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
       "delete": {
         "tags": [
           "focus"
         ],
         "summary": "Delete Log",
-        "description": "删除一条已结束的计时记录。\n运行中的计时不可直接删（先停后删），409 防误删破坏 current 指针语义。",
         "operationId": "delete_log_api_focus_logs__log_id__delete",
         "parameters": [
           {
@@ -6387,6 +6565,107 @@
         }
       }
     },
+    "/ai/review": {
+      "get": {
+        "tags": [
+          "ai"
+        ],
+        "summary": "Local Review",
+        "operationId": "local_review_ai_review_get",
+        "parameters": [
+          {
+            "name": "report_type",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "enum": [
+                "daily",
+                "weekly"
+              ],
+              "type": "string",
+              "title": "Report Type"
+            }
+          },
+          {
+            "name": "target_date",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date",
+              "title": "Target Date"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Review"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ai/reports/search": {
+      "post": {
+        "tags": [
+          "ai"
+        ],
+        "summary": "Search Reports",
+        "operationId": "search_reports_ai_reports_search_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReportSearch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ReportOut"
+                  },
+                  "type": "array",
+                  "title": "Response Search Reports Ai Reports Search Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/ai/reports/{report_type}": {
       "post": {
         "tags": [
@@ -6478,6 +6757,39 @@
               "type": "integer",
               "default": 50,
               "title": "Limit"
+            }
+          },
+          {
+            "name": "before_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before Id"
+            }
+          },
+          {
+            "name": "day",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Day"
             }
           }
         ],
@@ -11528,6 +11840,17 @@
       },
       "ByTaskItem": {
         "properties": {
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          },
           "task_title": {
             "type": "string",
             "title": "Task Title"
@@ -14145,6 +14468,35 @@
         ],
         "title": "FileOut"
       },
+      "FocusItem": {
+        "properties": {
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          },
+          "task_title": {
+            "type": "string",
+            "title": "Task Title"
+          },
+          "minutes": {
+            "type": "integer",
+            "title": "Minutes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "task_title",
+          "minutes"
+        ],
+        "title": "FocusItem"
+      },
       "FocusStatsOut": {
         "properties": {
           "by_day": {
@@ -14188,8 +14540,7 @@
         },
         "additionalProperties": false,
         "type": "object",
-        "title": "FocusStopMissOut",
-        "description": "stop 落空（无进行中计时或目标已结账）的回包；extra=forbid 保证\nstop 端点 TimeLogOut | FocusStopMissOut 二选一互不误配。"
+        "title": "FocusStopMissOut"
       },
       "FolderCreate": {
         "properties": {
@@ -16183,6 +16534,51 @@
         ],
         "title": "LocalSearchHit"
       },
+      "LogInput": {
+        "properties": {
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          },
+          "task_title": {
+            "type": "string",
+            "title": "Task Title",
+            "default": ""
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "focus",
+              "break"
+            ],
+            "title": "Kind",
+            "default": "focus"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Started At"
+          },
+          "ended_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Ended At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "started_at",
+          "ended_at"
+        ],
+        "title": "LogInput"
+      },
       "MCPEnableBody": {
         "properties": {
           "enabled": {
@@ -17450,6 +17846,33 @@
         ],
         "title": "OnboardingState"
       },
+      "PauseOut": {
+        "properties": {
+          "started_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Started At"
+          },
+          "ended_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "started_at",
+          "ended_at"
+        ],
+        "title": "PauseOut"
+      },
       "PaymentMatch": {
         "properties": {
           "day": {
@@ -18347,6 +18770,11 @@
               }
             ],
             "title": "Target Date"
+          },
+          "local": {
+            "type": "boolean",
+            "title": "Local",
+            "default": false
           }
         },
         "type": "object",
@@ -18400,6 +18828,56 @@
         ],
         "title": "ReportOut",
         "description": "报告实形（前端 Report 手写类型收敛依据）。\nperiod_start/end 为 ISO 日期串、created_at 为 ISO 时间串——与 _out 既有回包一致。"
+      },
+      "ReportSearch": {
+        "properties": {
+          "q": {
+            "type": "string",
+            "title": "Q",
+            "default": ""
+          },
+          "report_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Report Type"
+          },
+          "before_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Before Id"
+          },
+          "day": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Day"
+          },
+          "limit": {
+            "type": "integer",
+            "title": "Limit",
+            "default": 50
+          }
+        },
+        "type": "object",
+        "title": "ReportSearch"
       },
       "RestoreJournal": {
         "properties": {
@@ -18465,6 +18943,153 @@
         ],
         "title": "ResumeBlockedPending",
         "description": "一条未决审批卡的定位信息。"
+      },
+      "Review": {
+        "properties": {
+          "report_type": {
+            "type": "string",
+            "enum": [
+              "daily",
+              "weekly"
+            ],
+            "title": "Report Type"
+          },
+          "period_start": {
+            "type": "string",
+            "format": "date",
+            "title": "Period Start"
+          },
+          "period_end": {
+            "type": "string",
+            "format": "date",
+            "title": "Period End"
+          },
+          "days": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewDay"
+            },
+            "type": "array",
+            "title": "Days"
+          },
+          "created_count": {
+            "type": "integer",
+            "title": "Created Count"
+          },
+          "completed_count": {
+            "type": "integer",
+            "title": "Completed Count"
+          },
+          "due_count": {
+            "type": "integer",
+            "title": "Due Count"
+          },
+          "overdue_count": {
+            "type": "integer",
+            "title": "Overdue Count"
+          },
+          "completed": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewTask"
+            },
+            "type": "array",
+            "title": "Completed"
+          },
+          "due_in_period": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewTask"
+            },
+            "type": "array",
+            "title": "Due In Period"
+          },
+          "overdue": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewTask"
+            },
+            "type": "array",
+            "title": "Overdue"
+          },
+          "focus_minutes": {
+            "type": "integer",
+            "title": "Focus Minutes"
+          },
+          "by_task": {
+            "items": {
+              "$ref": "#/components/schemas/FocusItem"
+            },
+            "type": "array",
+            "title": "By Task"
+          }
+        },
+        "type": "object",
+        "required": [
+          "report_type",
+          "period_start",
+          "period_end",
+          "days",
+          "created_count",
+          "completed_count",
+          "due_count",
+          "overdue_count",
+          "completed",
+          "due_in_period",
+          "overdue",
+          "focus_minutes",
+          "by_task"
+        ],
+        "title": "Review"
+      },
+      "ReviewDay": {
+        "properties": {
+          "date": {
+            "type": "string",
+            "format": "date",
+            "title": "Date"
+          },
+          "created": {
+            "type": "integer",
+            "title": "Created",
+            "default": 0
+          },
+          "completed": {
+            "type": "integer",
+            "title": "Completed",
+            "default": 0
+          },
+          "minutes": {
+            "type": "integer",
+            "title": "Minutes",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "date"
+        ],
+        "title": "ReviewDay"
+      },
+      "ReviewTask": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "date": {
+            "type": "string",
+            "format": "date",
+            "title": "Date"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "date"
+        ],
+        "title": "ReviewTask"
       },
       "Revision": {
         "properties": {
@@ -19006,7 +19631,8 @@
               "habit",
               "goal",
               "ledger",
-              "bill"
+              "bill",
+              "report"
             ],
             "title": "Kind"
           },
@@ -19077,7 +19703,8 @@
                   "habit",
                   "goal",
                   "ledger",
-                  "bill"
+                  "bill",
+                  "report"
                 ]
               },
               {
@@ -20188,6 +20815,181 @@
         ],
         "title": "TaskCreate"
       },
+      "TaskDetailRead": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "notes": {
+            "type": "string",
+            "title": "Notes"
+          },
+          "due_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Due Date"
+          },
+          "due_time": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Due Time"
+          },
+          "remind_offsets": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Remind Offsets"
+          },
+          "priority": {
+            "type": "string",
+            "title": "Priority"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "progress": {
+            "type": "integer",
+            "title": "Progress"
+          },
+          "start_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start Date"
+          },
+          "recur_rule": {
+            "type": "string",
+            "title": "Recur Rule"
+          },
+          "recur_interval": {
+            "type": "integer",
+            "title": "Recur Interval"
+          },
+          "recur_rrule": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recur Rrule"
+          },
+          "estimated_minutes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Minutes"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Tags"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          },
+          "completed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
+          },
+          "next_task_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Task Id"
+          },
+          "subtasks": {
+            "items": {
+              "$ref": "#/components/schemas/SubtaskRead"
+            },
+            "type": "array",
+            "title": "Subtasks",
+            "default": []
+          },
+          "focus_minutes": {
+            "type": "integer",
+            "title": "Focus Minutes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "notes",
+          "due_date",
+          "due_time",
+          "remind_offsets",
+          "priority",
+          "status",
+          "progress",
+          "start_date",
+          "recur_rule",
+          "recur_interval",
+          "recur_rrule",
+          "estimated_minutes",
+          "tags",
+          "created_at",
+          "updated_at",
+          "completed_at",
+          "focus_minutes"
+        ],
+        "title": "TaskDetailRead"
+      },
       "TaskDraft": {
         "properties": {
           "title": {
@@ -20714,6 +21516,25 @@
           "minutes": {
             "type": "integer",
             "title": "Minutes"
+          },
+          "pauses": {
+            "items": {
+              "$ref": "#/components/schemas/PauseOut"
+            },
+            "type": "array",
+            "title": "Pauses",
+            "default": []
+          },
+          "period_minutes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Period Minutes"
           }
         },
         "type": "object",
@@ -20725,6 +21546,19 @@
           "minutes"
         ],
         "title": "TimeLogOut"
+      },
+      "TimerPause": {
+        "properties": {
+          "paused": {
+            "type": "boolean",
+            "title": "Paused"
+          }
+        },
+        "type": "object",
+        "required": [
+          "paused"
+        ],
+        "title": "TimerPause"
       },
       "TimerStart": {
         "properties": {
@@ -20746,6 +21580,10 @@
           },
           "kind": {
             "type": "string",
+            "enum": [
+              "focus",
+              "break"
+            ],
             "title": "Kind",
             "default": "focus"
           }

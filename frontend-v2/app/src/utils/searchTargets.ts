@@ -16,6 +16,7 @@ export const sources: Record<SearchScope, { label: string; placeholder: string; 
   goal: { label: '目标', placeholder: '目标、备注、关键结果、关联习惯或任务标签', icon: 'goals' },
   ledger: { label: '账目', placeholder: '分类、商户、账户、备注、金额或 #编号', icon: 'ledger' },
   bill: { label: '账单', placeholder: '账单名称、收款方、分类、账户或备注', icon: 'ledger' },
+  report: { label: '报告', placeholder: '已保存报告的标题或正文', icon: 'reports' },
 }
 export const scopes = Object.keys(sources) as SearchScope[]
 
@@ -29,7 +30,7 @@ interface PageLink {
 }
 const aliases: Record<string, string> = {
   today: '今天', calendar: '日程 排期 周历 月历', board: '任务 待办', research: '项目',
-  ledger: '记账 账单 收支', reports: '报表 统计', library: '文件 附件 文档',
+  ledger: '记账 账单 收支', reports: '报告 报表 统计 本地复盘 专注用时 晨报', library: '文件 附件 文档',
   desktop: '桌面 提醒 开机启动', assistant: '主题 深色 浅色 夜间 颜色',
   configs: 'API 密钥 模型配置', mcp: 'MCP', diagnostics: '反馈 日志',
   backup: '迁移 换机 数据目录 导出数据 导入备份 副本 还原 backup zip',
@@ -71,6 +72,7 @@ export function hitTarget(kind: SearchKind, hit: SearchHit) {
     case 'habit': return '/habits?habit=' + hit.id
     case 'ledger': return '/ledger?entry=' + hit.id
     case 'bill': return '/ledger?bill=' + hit.id
+    case 'report': return '/reports?report=' + hit.id
   }
 }
 

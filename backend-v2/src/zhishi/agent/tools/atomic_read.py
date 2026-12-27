@@ -130,10 +130,11 @@ def list_journal_entries(db: Session, limit: int = 10) -> str:
                    "content": e.content[:200]} for e in js.list_entries(db, limit=limit)])
 
 
-def get_time_stats(db: Session, days: int = 7) -> str:
-    """最近 N 天专注时间统计：每日分钟数、任务排行。复盘或排程建议前使用。"""
+def get_time_stats(db: Session, days: Annotated[int, Field(ge=1, le=3660)] = 7,
+                   through: str | None = None) -> str:
+    """截至 through（YYYY-MM-DD，含当日，默认今天）的 N 个自然日已结束专注，扣除休息和暂停。复盘或排程建议前使用。"""
     from zhishi.domain.focus import service as fs
-    return _json(fs.time_stats(db, days=days))
+    return _json(fs.time_stats(db, days=days, through=date.fromisoformat(through) if through else None))
 
 
 def list_files(db: Session, query: str | None = None,

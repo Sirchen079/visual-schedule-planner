@@ -256,6 +256,7 @@ class TimeLog(Base):
     ended_at: Mapped[datetime | None]
     minutes: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+    pauses_json: Mapped[str] = mapped_column(Text, default="[]", server_default="[]")
 
 
 class LibraryFile(Base):

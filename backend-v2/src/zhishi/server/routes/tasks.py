@@ -1,8 +1,10 @@
 from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from zhishi.domain import subtasks
+from zhishi.domain.models import TimeLog
 from zhishi.domain.tasks import service
 from zhishi.domain.tasks.schemas import SubtaskRead, TagOut, TaskCreate, TaskRead, TaskUpdate
 from zhishi.server.deps import get_db
@@ -40,12 +42,19 @@ def list_tags(db: Session = Depends(get_db)):
     return [{"id": t.id, "name": t.name, "color": t.color} for t in service.list_tags(db)]
 
 
+class TaskDetailRead(TaskRead):
+    focus_minutes: int
+
+
 @router.get("/{task_id}")
-def get_task(task_id: int, db: Session = Depends(get_db)) -> TaskRead:
+def get_task(task_id: int, db: Session = Depends(get_db)) -> TaskDetailRead:
     try:
-        return service.to_read(service.get_task(db, task_id))
+        task = service.to_read(service.get_task(db, task_id))
     except LookupError:
         raise HTTPException(404, "任务不存在")
+    minutes = db.scalar(select(func.sum(TimeLog.minutes)).where(
+        TimeLog.task_id == task_id, TimeLog.kind == "focus", TimeLog.ended_at.is_not(None)))
+    return TaskDetailRead(**task.model_dump(), focus_minutes=minutes or 0)
 
 
 @router.patch("/{task_id}")

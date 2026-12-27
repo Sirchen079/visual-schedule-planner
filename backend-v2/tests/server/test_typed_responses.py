@@ -347,7 +347,9 @@ def test_focus_payload_fields_survive_response_model(tmp_path):
         assert set(stats) == {"by_day", "by_task", "total_minutes"}
         assert len(stats["by_day"]) == 7   # 缺省 days=7 逐日补零
         assert set(stats["by_day"][0]) == {"date", "minutes"}
-        assert {t["task_title"] for t in stats["by_task"]} == {"写作", "阅读"}
+        # 「阅读」是休息，保留在历史记录，不参与专注排行。
+        assert [item["kind"] for item in logs] == ["break", "focus"]
+        assert [t["task_title"] for t in stats["by_task"]] == ["写作"]
         assert all(set(t) == {"task_title", "minutes"} for t in stats["by_task"])
         assert stats["total_minutes"] == 0   # 秒级启停不计分钟
 

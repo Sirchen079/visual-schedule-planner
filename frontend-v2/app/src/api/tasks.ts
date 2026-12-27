@@ -43,8 +43,9 @@ export function listTasks(query: ListTasksQuery = {}): Promise<Task[]> {
   return http.get<Task[]>('/api/tasks', { ...query })
 }
 
-export function getTask(taskId: number): Promise<Task> {
-  return http.get<Task>(`/api/tasks/${taskId}`)
+export type TaskDetail = Task & Pick<schemas['TaskDetailRead'], 'focus_minutes'>
+export function getTask(taskId: number): Promise<TaskDetail> {
+  return http.get<TaskDetail>(`/api/tasks/${taskId}`)
 }
 
 export function createTask(input: TaskCreateInput): Promise<Task> {

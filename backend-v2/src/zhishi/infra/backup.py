@@ -23,6 +23,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from zhishi import __version__
 from zhishi.domain import settingsvc
+from zhishi.domain.focus.timeline import finish
 from zhishi.domain.models import Base
 from zhishi.infra.database import create_all, make_engine
 
@@ -65,7 +66,9 @@ def _portable(name: str, row: dict, at: datetime) -> bool:
         row.update(status="interrupted", finished_at=str(at))
     elif name == "time_logs" and row["ended_at"] is None:
         start = datetime.fromisoformat(row["started_at"])
-        row.update(ended_at=str(max(start, at)), minutes=max(0, int((at - start).total_seconds() // 60)))
+        end = max(start, at)
+        raw, minutes = finish(start, end, row["pauses_json"])
+        row.update(ended_at=str(end), minutes=minutes, pauses_json=raw)
     return True
 
 
@@ -95,7 +98,9 @@ def _export_table(db, archive, name, columns, at):
 
 def _import_table(db, archive, name, columns, at, expected):
     with archive.open(_table_name(name)) as source:
-        if json.loads(next(source)) != columns:
+        header = json.loads(next(source))
+        legacy_timer = name == "time_logs" and header == [k for k in columns if k != "pauses_json"]
+        if header != columns and not legacy_timer:
             raise BackupError("备份的数据结构与当前版本不一致，请使用创建备份的版本恢复。")
 
         def records():
@@ -103,6 +108,8 @@ def _import_table(db, archive, name, columns, at, expected):
                 values = json.loads(line)
                 if not isinstance(values, list):
                     raise TypeError
+                if legacy_timer:  # 2.32 的计时从未暂停。
+                    values.insert(columns.index("pauses_json"), "[]")
                 row = dict(zip(columns, values, strict=True))
                 if not _portable(name, row, at):
                     raise ValueError

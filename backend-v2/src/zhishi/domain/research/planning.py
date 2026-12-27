@@ -64,7 +64,7 @@ def calendar_state(db: Session, project_id: int, spec: ProjectSpec, now: datetim
             'progress':task.progress if task else 0,
             'subtask_count':len(task.subtasks) if task else 0,
             'subtasks_done':sum(s.done for s in task.subtasks) if task else 0,
-            'focus_minutes':sum(log.minutes for log in focus[link.task_id]),
+            'focus_minutes':sum(log.minutes for log in focus[link.task_id] if log.ended_at),
             'focus_running':any(log.ended_at is None for log in focus[link.task_id]),
             'source_ids': json.loads(link.source_ids_json),
             'managed_slots': json.loads(link.managed_slots_json)})

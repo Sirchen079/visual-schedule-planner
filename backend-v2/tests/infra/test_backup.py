@@ -58,6 +58,55 @@ def read_copy(folder, result):
     return folder / result["id"] / "v2"
 
 
+def test_backup_finishes_open_pause_but_original_stays_paused(library, tmp_path):
+    from zhishi.domain.focus.timeline import encode, pauses
+
+    root, db = library
+    start = datetime.now().astimezone().replace(tzinfo=None) - timedelta(hours=1)
+    paused = start + timedelta(minutes=13, seconds=12)
+    log = m.TimeLog(started_at=start, pauses_json=encode([(paused, None)]))
+    db.add(log)
+    db.commit()
+    result = backup.create_backup(root, tmp_path)
+    copy = read_copy(root.parent, backup.restore_copy(root.parent, Path(result["path"])))
+    engine = make_engine(copy / "backend.db")
+    try:
+        with Session(engine) as other:
+            saved = other.get(m.TimeLog, log.id)
+            assert saved.minutes == 13
+            assert pauses(saved.pauses_json) == [(paused, saved.ended_at)]
+            assert saved.ended_at == datetime.fromisoformat(result["createdAt"]).replace(tzinfo=None)
+    finally:
+        engine.dispose()
+    db.refresh(log)
+    assert log.ended_at is None and pauses(log.pauses_json) == [(paused, None)]
+
+
+def test_restore_232_timer_before_pause_column_existed(library, tmp_path):
+    root, db = library
+    db.add(m.TimeLog(started_at=datetime(2025, 1, 1, 13),
+                     ended_at=datetime(2025, 1, 1, 13, 25), minutes=25))
+    db.commit()
+    path = Path(backup.create_backup(root, tmp_path)["path"])
+    with ZipFile(path) as src:
+        files = {name: src.read(name) for name in src.namelist()}
+    manifest = json.loads(files["manifest.json"])
+    manifest["version"] = "2.32.0"
+    files["manifest.json"] = json.dumps(manifest).encode()
+    key = "tables/time_logs.jsonl"
+    lines = [json.loads(row) for row in files[key].splitlines()]
+    column = lines[0].index("pauses_json")
+    for row in lines:
+        row.pop(column)
+    files[key] = b"".join(backup._line(row) for row in lines)
+    with ZipFile(path, "w") as out:
+        for name, data in files.items():
+            out.writestr(name, data)
+    copy = read_copy(root.parent, backup.restore_copy(root.parent, path))
+    with closing(sqlite3.connect(copy / "backend.db")) as db_copy:
+        assert db_copy.execute("SELECT minutes,pauses_json FROM time_logs").fetchone() == (25, "[]")
+
+
 def test_round_trip_open_wal_and_relationships(library, tmp_path):
     root, db = library
     stamp = datetime(2026, 9, 1, 13, 2, 44, 23567)

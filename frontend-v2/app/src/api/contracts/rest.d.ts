@@ -926,6 +926,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/focus/logs/{log_id}/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Pause */
+        put: operations["pause_api_focus_logs__log_id__pause_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/focus/current": {
         parameters: {
             query?: never;
@@ -953,7 +970,8 @@ export interface paths {
         /** Logs */
         get: operations["logs_api_focus_logs_get"];
         put?: never;
-        post?: never;
+        /** Add Log */
+        post: operations["add_log_api_focus_logs_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -985,13 +1003,10 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        put?: never;
+        /** Update Log */
+        put: operations["update_log_api_focus_logs__log_id__put"];
         post?: never;
-        /**
-         * Delete Log
-         * @description 删除一条已结束的计时记录。
-         *     运行中的计时不可直接删（先停后删），409 防误删破坏 current 指针语义。
-         */
+        /** Delete Log */
         delete: operations["delete_log_api_focus_logs__log_id__delete"];
         options?: never;
         head?: never;
@@ -2015,6 +2030,40 @@ export interface paths {
         get: operations["list_mcp_server_tools_ai_mcp_servers__sid__tools_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ai/review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Local Review */
+        get: operations["local_review_ai_review_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ai/reports/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Search Reports */
+        post: operations["search_reports_ai_reports_search_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3606,6 +3655,8 @@ export interface components {
         };
         /** ByTaskItem */
         ByTaskItem: {
+            /** Task Id */
+            task_id?: number | null;
             /** Task Title */
             task_title: string;
             /** Minutes */
@@ -4587,6 +4638,15 @@ export interface components {
              */
             uploaded_at: string;
         };
+        /** FocusItem */
+        FocusItem: {
+            /** Task Id */
+            task_id?: number | null;
+            /** Task Title */
+            task_title: string;
+            /** Minutes */
+            minutes: number;
+        };
         /** FocusStatsOut */
         FocusStatsOut: {
             /** By Day */
@@ -4596,11 +4656,7 @@ export interface components {
             /** Total Minutes */
             total_minutes: number;
         };
-        /**
-         * FocusStopMissOut
-         * @description stop 落空（无进行中计时或目标已结账）的回包；extra=forbid 保证
-         *     stop 端点 TimeLogOut | FocusStopMissOut 二选一互不误配。
-         */
+        /** FocusStopMissOut */
         FocusStopMissOut: {
             /**
              * Ok
@@ -5388,6 +5444,32 @@ export interface components {
             /** Clock */
             clock?: string | null;
         };
+        /** LogInput */
+        LogInput: {
+            /** Task Id */
+            task_id?: number | null;
+            /**
+             * Task Title
+             * @default
+             */
+            task_title?: string;
+            /**
+             * Kind
+             * @default focus
+             * @enum {string}
+             */
+            kind?: "focus" | "break";
+            /**
+             * Started At
+             * Format: date-time
+             */
+            started_at: string;
+            /**
+             * Ended At
+             * Format: date-time
+             */
+            ended_at: string;
+        };
         /** MCPEnableBody */
         MCPEnableBody: {
             /**
@@ -5967,6 +6049,16 @@ export interface components {
             /** Show Automatically */
             show_automatically: boolean;
         };
+        /** PauseOut */
+        PauseOut: {
+            /**
+             * Started At
+             * Format: date-time
+             */
+            started_at: string;
+            /** Ended At */
+            ended_at: string | null;
+        };
         /** PaymentMatch */
         PaymentMatch: {
             /**
@@ -6307,6 +6399,11 @@ export interface components {
         ReportBody: {
             /** Target Date */
             target_date?: string | null;
+            /**
+             * Local
+             * @default false
+             */
+            local?: boolean;
         };
         /**
          * ReportOut
@@ -6330,6 +6427,25 @@ export interface components {
             model_name: string;
             /** Created At */
             created_at: string;
+        };
+        /** ReportSearch */
+        ReportSearch: {
+            /**
+             * Q
+             * @default
+             */
+            q?: string;
+            /** Report Type */
+            report_type?: string | null;
+            /** Before Id */
+            before_id?: number | null;
+            /** Day */
+            day?: string | null;
+            /**
+             * Limit
+             * @default 50
+             */
+            limit?: number;
         };
         /** RestoreJournal */
         RestoreJournal: {
@@ -6367,6 +6483,79 @@ export interface components {
             action_id: number;
             /** Tool Name */
             tool_name: string;
+        };
+        /** Review */
+        Review: {
+            /**
+             * Report Type
+             * @enum {string}
+             */
+            report_type: "daily" | "weekly";
+            /**
+             * Period Start
+             * Format: date
+             */
+            period_start: string;
+            /**
+             * Period End
+             * Format: date
+             */
+            period_end: string;
+            /** Days */
+            days: components["schemas"]["ReviewDay"][];
+            /** Created Count */
+            created_count: number;
+            /** Completed Count */
+            completed_count: number;
+            /** Due Count */
+            due_count: number;
+            /** Overdue Count */
+            overdue_count: number;
+            /** Completed */
+            completed: components["schemas"]["ReviewTask"][];
+            /** Due In Period */
+            due_in_period: components["schemas"]["ReviewTask"][];
+            /** Overdue */
+            overdue: components["schemas"]["ReviewTask"][];
+            /** Focus Minutes */
+            focus_minutes: number;
+            /** By Task */
+            by_task: components["schemas"]["FocusItem"][];
+        };
+        /** ReviewDay */
+        ReviewDay: {
+            /**
+             * Date
+             * Format: date
+             */
+            date: string;
+            /**
+             * Created
+             * @default 0
+             */
+            created?: number;
+            /**
+             * Completed
+             * @default 0
+             */
+            completed?: number;
+            /**
+             * Minutes
+             * @default 0
+             */
+            minutes?: number;
+        };
+        /** ReviewTask */
+        ReviewTask: {
+            /** Id */
+            id: number;
+            /** Title */
+            title: string;
+            /**
+             * Date
+             * Format: date
+             */
+            date: string;
         };
         /** Revision */
         Revision: {
@@ -6571,7 +6760,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "task" | "event" | "journal" | "file" | "project" | "chat" | "habit" | "goal" | "ledger" | "bill";
+            kind: "task" | "event" | "journal" | "file" | "project" | "chat" | "habit" | "goal" | "ledger" | "bill" | "report";
             /** Total */
             total: number;
             /** Items */
@@ -6594,7 +6783,7 @@ export interface components {
              * Scope
              * @default all
              */
-            scope?: ("task" | "event" | "journal" | "file" | "project" | "chat" | "habit" | "goal" | "ledger" | "bill") | "all";
+            scope?: ("task" | "event" | "journal" | "file" | "project" | "chat" | "habit" | "goal" | "ledger" | "bill" | "report") | "all";
             /**
              * Limit
              * @default 4
@@ -7033,6 +7222,60 @@ export interface components {
             /** Tag Names */
             tag_names?: string[];
         };
+        /** TaskDetailRead */
+        TaskDetailRead: {
+            /** Id */
+            id: number;
+            /** Title */
+            title: string;
+            /** Notes */
+            notes: string;
+            /** Due Date */
+            due_date: string | null;
+            /** Due Time */
+            due_time: string | null;
+            /** Remind Offsets */
+            remind_offsets: number[];
+            /** Priority */
+            priority: string;
+            /** Status */
+            status: string;
+            /** Progress */
+            progress: number;
+            /** Start Date */
+            start_date: string | null;
+            /** Recur Rule */
+            recur_rule: string;
+            /** Recur Interval */
+            recur_interval: number;
+            /** Recur Rrule */
+            recur_rrule: string | null;
+            /** Estimated Minutes */
+            estimated_minutes: number | null;
+            /** Tags */
+            tags: string[];
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /** Completed At */
+            completed_at: string | null;
+            /** Next Task Id */
+            next_task_id?: number | null;
+            /**
+             * Subtasks
+             * @default []
+             */
+            subtasks?: components["schemas"]["SubtaskRead"][];
+            /** Focus Minutes */
+            focus_minutes: number;
+        };
         /** TaskDraft */
         TaskDraft: {
             /** Title */
@@ -7189,6 +7432,18 @@ export interface components {
             ended_at?: string | null;
             /** Minutes */
             minutes: number;
+            /**
+             * Pauses
+             * @default []
+             */
+            pauses?: components["schemas"]["PauseOut"][];
+            /** Period Minutes */
+            period_minutes?: number | null;
+        };
+        /** TimerPause */
+        TimerPause: {
+            /** Paused */
+            paused: boolean;
         };
         /** TimerStart */
         TimerStart: {
@@ -7202,8 +7457,9 @@ export interface components {
             /**
              * Kind
              * @default focus
+             * @enum {string}
              */
-            kind?: string;
+            kind?: "focus" | "break";
         };
         /**
          * ToolGrantOut
@@ -7714,7 +7970,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TaskRead"];
+                    "application/json": components["schemas"]["TaskDetailRead"];
                 };
             };
             /** @description Validation Error */
@@ -9776,6 +10032,41 @@ export interface operations {
             };
         };
     };
+    pause_api_focus_logs__log_id__pause_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                log_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TimerPause"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TimeLogOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     current_api_focus_current_get: {
         parameters: {
             query?: never;
@@ -9801,6 +10092,7 @@ export interface operations {
             query?: {
                 days?: number;
                 task_id?: number | null;
+                through?: string | null;
             };
             header?: never;
             path?: never;
@@ -9828,10 +10120,44 @@ export interface operations {
             };
         };
     };
+    add_log_api_focus_logs_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LogInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TimeLogOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     stats_api_focus_stats_get: {
         parameters: {
             query?: {
                 days?: number;
+                through?: string | null;
             };
             header?: never;
             path?: never;
@@ -9846,6 +10172,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FocusStatsOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_log_api_focus_logs__log_id__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                log_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LogInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TimeLogOut"];
                 };
             };
             /** @description Validation Error */
@@ -12015,6 +12376,71 @@ export interface operations {
             };
         };
     };
+    local_review_ai_review_get: {
+        parameters: {
+            query: {
+                report_type: "daily" | "weekly";
+                target_date: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Review"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    search_reports_ai_reports_search_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReportSearch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReportOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     create_report_ai_reports__report_type__post: {
         parameters: {
             query?: never;
@@ -12055,6 +12481,8 @@ export interface operations {
             query?: {
                 report_type?: string | null;
                 limit?: number;
+                before_id?: number | null;
+                day?: string | null;
             };
             header?: never;
             path?: never;

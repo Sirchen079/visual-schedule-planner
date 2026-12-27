@@ -13,6 +13,7 @@ from zhishi.domain.journal.collection import matches as matches_journal
 from zhishi.domain.ledger.service import matches_entry, money
 from zhishi.domain.models import (
     AIConversation,
+    AIReport,
     Bill,
     BillOccurrence,
     Event,
@@ -29,13 +30,14 @@ from zhishi.domain.models import (
     TaskScheduleEntry,
     task_tag,
 )
+from zhishi.domain.review import matches as matches_report
 from zhishi.domain.schedule.schemas import reminder_recurrence_supported
 from zhishi.domain.tasks.deadlines import deadline_time
 from zhishi.infra.local_clock import local_now
 from zhishi.infra.search_text import contains_text, normalized
 
 Kind = Literal[
-    "task", "event", "journal", "file", "project", "chat", "habit", "goal", "ledger", "bill"
+    "task", "event", "journal", "file", "project", "chat", "habit", "goal", "ledger", "bill", "report"
 ]
 STATUS = {"todo": "待办", "doing": "进行中", "done": "已完成"}
 
@@ -388,4 +390,14 @@ def search(db: Session, request: SearchRequest) -> list[SearchGroup]:
             )
 
         group("bill", stmt, bill_hit)
+
+    if request.scope in ("all", "report"):
+        stmt = (select(AIReport.id, AIReport.title, AIReport.content, AIReport.period_start)
+                .where(matches_report(term)).order_by(rank(AIReport.title), AIReport.id.desc()))
+
+        def report_hit(report_id, title, content, start):
+            hit = LocalSearchHit(id=report_id, title=title, day=start)
+            return annotate(hit, ("正文", content))
+
+        group("report", stmt, report_hit)
     return groups
