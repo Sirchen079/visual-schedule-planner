@@ -87,6 +87,9 @@ describe('全局搜索', () => {
     await vi.waitFor(() => expect(router.currentRoute.value.fullPath).toBe('/settings?section=assistant'))
     expect(dialog().open).toBe(false)
     expect(matchingLinks(pageLinks(router.options.routes), 'api')[0].title).toBe('AI 模型')
+    for (const term of ['备份', '换机', '数据目录', 'zip']) {
+      expect(matchingLinks(pageLinks(router.options.routes), term)[0].target).toBe('/settings?section=backup')
+    }
   })
 
   it('回车先于防抖也能打开当前搜索结果，不在 URL 传递词条', async () => {

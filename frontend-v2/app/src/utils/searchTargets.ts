@@ -32,6 +32,7 @@ const aliases: Record<string, string> = {
   ledger: '记账 账单 收支', reports: '报表 统计', library: '文件 附件 文档',
   desktop: '桌面 提醒 开机启动', assistant: '主题 深色 浅色 夜间 颜色',
   configs: 'API 密钥 模型配置', mcp: 'MCP', diagnostics: '反馈 日志',
+  backup: '迁移 换机 数据目录 导出数据 导入备份 副本 还原 backup zip',
 }
 
 export function pageLinks(routes: readonly RouteRecordRaw[]): PageLink[] {

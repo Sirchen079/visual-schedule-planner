@@ -1,7 +1,9 @@
 import type { UpdateState } from './stores/updates'
+import type { BackupBridge } from './stores/backup'
 export {}
 declare global {
   interface Window {
+    zhishiBackup?: BackupBridge
     zhishiUpdates?: {
       state: () => Promise<UpdateState>
       check: () => Promise<UpdateState>

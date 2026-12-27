@@ -14,6 +14,7 @@ import WelcomeRestNotice from './components/shell/WelcomeRestNotice.vue'
 import ShortcutsOverlay from './components/shell/ShortcutsOverlay.vue'
 import QuickSearch from './components/shell/QuickSearch.vue'
 import { useHelpStore } from './stores/help'
+import { useBackupStore } from './stores/backup'
 import { FEATURE_LESSONS, FEATURE_START } from './content/features'
 import { useHotkeys } from './composables/useHotkeys'
 import { CHAT_FOCUS_KEY, registerEscLayer, type ChatFocusRegistry } from './composables/hotkeyPorts'
@@ -75,8 +76,10 @@ const notificationsStore = useNotificationsStore()
 const focusStore = useFocusStore()
 const HelpCenter = defineAsyncComponent(() => import('./components/help/HelpCenter.vue'))
 const help = useHelpStore()
+const backup = useBackupStore()
 onMounted(() => {
   void help.initialize()
+  if (window.zhishiBackup) void backup.act('state')
   refreshLocalClock()
   clockTimer = setInterval(refreshLocalClock, 1000)
   window.addEventListener('focus', refreshLocalClock)
@@ -311,7 +314,9 @@ watch(
       <footer class="workspace-foot">
         <span class="clock">{{ localClock.time }}</span>
         <WelcomeRestNotice />
-        <span class="storage" title="记录保存在本机。使用外部 AI 时，相关消息和附件会发送给所配置的模型服务。">本地保存 · AI 按需连接</span>
+        <RouterLink v-if="backup.current" class="copy-link" to="/settings?section=backup"
+          :title="backup.current.id + ' · 查看和切换数据'">恢复副本</RouterLink>
+        <span v-else class="storage" title="记录保存在本机。使用外部 AI 时，相关消息和附件会发送给所配置的模型服务。">本地保存 · AI 按需连接</span>
         <FocusBar />
       </footer>
     </main>
@@ -491,6 +496,9 @@ watch(
   background: var(--head-bar-bg); color: var(--ink-3); font-size: 12px;
 }
 .clock { font: 500 13px var(--mono); color: var(--ink-2); }
+.copy-link { color: var(--terra-soft); white-space: nowrap; text-underline-offset: 3px; }
+.copy-link:hover { color: var(--ink); }
+.copy-link:focus-visible { outline: 2px solid var(--amber); outline-offset: 3px; }
 .workspace-foot:has(.rest-notice[data-kind="welcome"]) .storage { display: none; }
 .content-body {
   flex: 1;

@@ -151,6 +151,13 @@ npm --prefix electron-v2 test
 - `POST /api/ledger/report` 和 `POST /api/ledger/export` 共用过滤条件，报表分页，Excel 返回整组记录。账单的候选支出按日期、金额、币种和账户匹配，排除已删除或已关联的支出。
 - 习惯打卡按本地日期计算。旧库首次添加 `key_results.habit_id` 时对同名习惯沿用原先最小的有效编号。目标统计按起止日期包含首尾两天，以实际打卡和任务完成时间计算。
 
+### 手动备份与切换数据
+
+- 桌面主窗口通过 `zhishiBackup` 调用本机选择器。备份路径由主进程传给 `zhishi-backend.exe --backup-to 目录`，恢复使用 `--restore-copy 备份.zip`。命令行只执行这一项操作，结果写入标准输出。HTTP 接口不接受备份路径或数据库导入。
+- 备份持有同一个 SQLite 只读事务。ZIP 的 `manifest.json` 记录格式版本、创建时间、表行数和附件 SHA-256。每个表按列名和 JSON 行存储，二进制技能包用 Base64。恢复用当前应用的表定义和绑定参数新建数据库，核对外键和文件后才公布副本。变更表结构时同步更新 `infra/backup.py` 和往返测试，保留已发布格式的读入能力。
+- 安装版默认以 `%APPDATA%\ZhishiV2\data` 为根。原库位于 `v2`，副本位于同级 `恢复副本-日期-时间-编号\v2`。`current-data.txt` 记录当前目录标识。首次启动沿用原始数据。最近一次导出信息随各自的数据目录保存。
+- 回归使用 `backend-v2/tests/infra/test_backup.py`、`electron-v2/scripts/desktop-backup.test.js` 和前端的 `BackupSettings.test.ts`。打包后的 `--smoke-quit --backup-selftest` 只用于全新的临时目录。将 `ZHISHI_BACKUP_QA` 设为临时目录绝对路径，`ZHISHI_SHELL_USER_DATA_DIR` 和 `ZHISHI_SHELL_DATA_DIR` 分别设为该目录下的 `user` 和 `data`。在临时目录写入内容为 `seed` 的 `stage` 文件，无换行。程序模拟文件选择和重启确认，实际重启三次，校验原库、副本、双窗口草稿和附件。最后一轮 `checks.log` 出现 `BACKUP_SWITCH_PASS`，并由桌面冒烟检查进程退出。
+
 ## 更新接口类型
 
 改动响应模型或 SSE 事件定义后，重新导出并提交生成文件：

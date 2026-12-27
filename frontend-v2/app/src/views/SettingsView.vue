@@ -19,6 +19,8 @@ import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppUpdate from '../components/shell/AppUpdate.vue'
 import DiagnosticExport from '../components/settings/DiagnosticExport.vue'
+import BackupSettings from '../components/settings/BackupSettings.vue'
+import { useBackupStore } from '../stores/backup'
 import DesktopPreferences from '../components/settings/DesktopPreferences.vue'
 import MemorySettings from '../components/settings/MemorySettings.vue'
 import ModelCapabilities from '../components/settings/ModelCapabilities.vue'
@@ -44,6 +46,7 @@ import type {
 import { settingsSections as sections } from '../content/settingsSections'
 
 const settings = useSettingsStore()
+const backup = useBackupStore()
 const help = useHelpStore()
 const run = useRunStore()
 const route = useRoute()
@@ -617,7 +620,8 @@ const AUTONOMY_TIERS: Autonomy[] = ['standard', 'careful']
 <template>
   <section class="settings-view">
     <Teleport defer to="#head-actions">
-      <button class="reload" @click="settings.loadAll()">刷新</button>
+      <button v-if="active === 'backup' && backup.data" class="reload" :disabled="!!backup.pending" @click="backup.act('state')">刷新</button>
+      <button v-else-if="active !== 'backup'" class="reload" @click="settings.loadAll()">刷新</button>
     </Teleport>
 
     <nav class="settings-nav" aria-label="设置分类">
@@ -642,6 +646,7 @@ const AUTONOMY_TIERS: Autonomy[] = ['standard', 'careful']
           <p>在 GitHub 反馈问题、提出建议或支持知时。</p><ProjectLink prominent />
         </aside>
       </template>
+      <BackupSettings v-if="active === 'backup'" />
       <DiagnosticExport v-show="active === 'diagnostics'" />
       <section v-show="active === 'automation'" id="settings-automation" class="panel">
         <header class="p-head"><span class="p-title">自动跟进与安排</span></header>
