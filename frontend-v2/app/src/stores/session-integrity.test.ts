@@ -22,12 +22,12 @@ describe('durable sessions and late asynchronous responses', () => {
     vi.stubGlobal('fetch', fetch)
     await conv.syncState()
     await conv.syncState()
-    expect(fetch.mock.calls.filter(([url]) => url.endsWith('/12'))).toHaveLength(1)
+    expect(fetch.mock.calls.filter(([url]) => url.endsWith('/12?limit=40'))).toHaveLength(1)
     state.active_run_id = state.latest_run_id = 'def'
     state.status = 'running'
     await conv.syncState()
     await conv.syncState()
-    expect(fetch.mock.calls.filter(([url]) => url.endsWith('/12'))).toHaveLength(3)
+    expect(fetch.mock.calls.filter(([url]) => url.endsWith('/12?limit=40'))).toHaveLength(3)
     state.status = 'completed'
     state.active_run_id = null
     await conv.syncState()

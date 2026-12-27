@@ -4,14 +4,13 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import ChatPanel from './components/chat/ChatPanel.vue'
 import AppIcon from './components/AppIcon.vue'
-import { useConversationStore } from './stores/conversation'
 import { useRunStore } from './stores/run'
 import { useSettingsStore } from './stores/settings'
 import { useTimerSync } from './composables/useTimerSync'
 
 const native = window.zhishiWidget
 useTimerSync()
-const conv = useConversationStore(), run = useRunStore(), settings = useSettingsStore()
+const run = useRunStore(), settings = useSettingsStore()
 const router = useRouter(), route = useRoute()
 const collapsed = ref(false), pinned = ref(true), error = ref('')
 let unsubscribeState: (() => void) | undefined
@@ -24,7 +23,6 @@ async function control(action: 'pin' | 'collapse' | 'hide' | 'main') {
 async function sync() {
   try { if (native) applyState(await native.state()) }
   catch (e) { error.value = e instanceof Error ? e.message : String(e) }
-  if (conv.initialized) void conv.refresh()
   if (!settings.loadingConfigs) void settings.loadConfigs()
   void settings.reconcileTheme()
 }

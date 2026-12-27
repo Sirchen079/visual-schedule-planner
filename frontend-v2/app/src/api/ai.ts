@@ -1,11 +1,14 @@
 /** AI 会话与附件 REST 接口。历史消息包含展示文本、附件及持久化的执行元数据。 */
-import { HttpError, http } from './http'
+import { HttpError, http, request } from './http'
+import type { components } from './contracts/rest'
+import { downloadFile } from './download'
 import type { UserInputRequest } from './userInput'
 
 export interface ConversationSummary {
   id: number
   title: string
   updated_at: string
+  preview?: string | null
 }
 
 export interface AttachmentMeta {
@@ -61,12 +64,33 @@ export function attachmentKindLabel(kind: string): string {
   return map[kind] ?? kind
 }
 
-export function listConversations(): Promise<ConversationSummary[]> {
-  return http.get<ConversationSummary[]>('/ai/conversations')
+export const HISTORY_PAGE = 40
+export const CONVERSATION_PAGE = 30
+
+export function listConversations(offset = 0, ids?: number[], signal?: AbortSignal) {
+  const query = new URLSearchParams({ limit: String(ids ? ids.length : CONVERSATION_PAGE + 1), offset: String(offset) })
+  ids?.forEach(id => query.append('ids', String(id)))
+  return request<ConversationSummary[]>('/ai/conversations?' + query, { signal })
 }
 
-export function getConversationMessages(cid: number): Promise<ConversationMessage[]> {
-  return http.get<ConversationMessage[]>(`/ai/conversations/${cid}`)
+export function getConversationMessages(cid: number, before?: number): Promise<ConversationMessage[]> {
+  return http.get<ConversationMessage[]>(`/ai/conversations/${cid}`, { limit: HISTORY_PAGE, before })
+}
+
+export type ConversationContext = components['schemas']['ConversationContext']
+export type ReadingDirection = 'before' | 'around' | 'after'
+
+export function conversationContext(cid: number, mid: number, direction: ReadingDirection, signal: AbortSignal) {
+  return request<ConversationContext>(`/ai/conversations/${cid}/context/${mid}`, { query: { direction }, signal })
+}
+
+export function renameConversation(cid: number, title: string) {
+  return http.patch<components['schemas']['ConversationTitleOut']>(`/ai/conversations/${cid}/title`, { title })
+}
+
+export function exportConversation(cid: number, title: string) {
+  const name = title.replace(/[\\/:*?"<>|]/g, '-').slice(0, 80)
+  return downloadFile(`/ai/conversations/${cid}/markdown`, {}, `知时会话-${name}-${cid}.md`, '会话')
 }
 
 export function deleteConversation(cid: number): Promise<void> {

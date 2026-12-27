@@ -25,7 +25,7 @@ describe('new conversation boundaries', () => {
     const bodies: any[] = []
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
       if (url === '/ai/chat/stream') { bodies.push(JSON.parse(String(init?.body))); return stream(8) }
-      if (url === '/ai/conversations/8') return json([msg(80, '本会话第一条')])
+      if (url === '/ai/conversations/8?limit=40') return json([msg(80, '本会话第一条')])
       return json([])
     }))
     const conv = useConversationStore(), run = useRunStore()
@@ -70,7 +70,8 @@ describe('new conversation boundaries', () => {
   it('ignores old history and errors after starting new, including a switch away and back', async () => {
     const first = deferred<Response>(), second = deferred<Response>()
     let requests = 0
-    vi.stubGlobal('fetch', vi.fn(() => (++requests === 1 ? first : second).promise))
+    vi.stubGlobal('fetch', vi.fn((url: string) => url.endsWith('/folders')
+      ? Promise.resolve(json([])) : (++requests === 1 ? first : second).promise))
     const conv = useConversationStore()
     const old = conv.select(7)
     conv.startNew()

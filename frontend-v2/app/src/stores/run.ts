@@ -265,7 +265,8 @@ export function applyEvent(state: RunState, ev: SSEEvent): void {
       if (!state.resuming) {
         const keepConversation = state.conversationId
         const keepSentMessage = state.sentMessage // 本地回显贯穿整个 run（否则 run_started 一到用户气泡就消失）
-        Object.assign(state, initialRunState(), { streamOpen: state.streamOpen, conversationId: keepConversation, sentMessage: keepSentMessage })
+        const blackboard = keepConversation === fresh.conversation_id ? state.blackboard : null
+        Object.assign(state, initialRunState(), { streamOpen: state.streamOpen, conversationId: keepConversation, sentMessage: keepSentMessage, blackboard })
       }
       if (!state.resuming || !(state.sentMessage || state.segments.length || state.toolCalls.length)) state.renderedRunIds = []
       state.renderedRunIds.push(fresh.run_id)
@@ -589,7 +590,8 @@ export const useRunStore = defineStore('run', {
       if (this.isActive) return
       // Explicit null means a new conversation. Only omitted/undefined means continue.
       const conversationId = opts.conversationId === undefined ? this.conversationId : opts.conversationId
-      Object.assign(this, initialRunState(), { conversationId })
+      const blackboard = this.conversationId === conversationId ? this.blackboard : null
+      Object.assign(this, initialRunState(), { conversationId, blackboard })
       this.sentMessage = message // 本地回显（新会话首条消息时，历史列表里还没有它）
       const body: components['schemas']['ChatBody'] = {
         message,

@@ -69,12 +69,17 @@ function dropStoredMessage(cid: number | null, message: string): void {
   } catch { /* 存储不可用时忽略 */ }
 }
 
+// 插话的展示顺序与入库顺序不同，锚点必须取最小编号。
+function oldestMessageId(messages: ConversationMessage[]) {
+  return messages.reduce((id, row) => Math.min(id, row.id), Infinity)
+}
+
 export const useConversationStore = defineStore('conversation', {
   state: () => ({
     brainstormModes: {} as Record<string, boolean>,
     questionDrafts: {} as Record<string, Record<string, UserAnswer>>,
     conversations: [] as ConversationSummary[], activeId: null as number | null,
-    messages: [] as ConversationMessage[], loading: false, error: null as string | null,
+    messages: [] as ConversationMessage[], loading: false, loadingEarlier: false, error: null as string | null,
     /** 当前会话绑定的附件文件夹（随会话加载，见 select/loadFolders）。 */
     folders: [] as ConversationFolder[],
     draftText: '', draftAttachments: [] as AttachmentMeta[], drafts: {} as Record<string, Draft>,
@@ -105,7 +110,11 @@ export const useConversationStore = defineStore('conversation', {
       const lastUser = [...s.messages].reverse().find(message => message.role === 'user')
       return lastUser?.display?.brainstorm_mode === true
     },
-    activeTitle(s): string { return s.conversations.find(c => c.id === s.activeId)?.title ?? (s.activeId === null ? '新对话' : `会话 ${s.activeId}`) },
+    activeTitle(s): string {
+      if (s.activeId === null) return '新对话'
+      return s.sessionState?.title ?? s.conversations.find(c => c.id === s.activeId)?.title ?? `会话 ${s.activeId}`
+    },
+    hasEarlier(s): boolean { return !!s.messages.length && (s.sessionState?.message_count ?? 0) > s.messages.length },
     attachmentIds(s): number[] { return s.draftAttachments.map(a => a.id) },
     remoteRunId(s): string | null { return s.sessionState?.conversation_id === s.activeId ? s.sessionState.active_run_id : null },
   },
@@ -129,8 +138,6 @@ export const useConversationStore = defineStore('conversation', {
         this.initialized = true
       } catch (e) { this.persistenceError = `窗口恢复失败：${e instanceof Error ? e.message : String(e)}` }
       finally { this.initializing = false }
-      await this.refresh()
-      await this.syncState()
     },
     rememberDraft(): void {
       const key = String(this.activeId ?? 'new')
@@ -181,37 +188,70 @@ export const useConversationStore = defineStore('conversation', {
       try { this.conversations = await listConversations() }
       catch (e) { this.error = e instanceof Error ? e.message : '会话列表加载失败' }
     },
+    rename(id: number, title: string): void {
+      const row = this.conversations.find(c => c.id === id)
+      if (row) row.title = title
+      if (this.sessionState?.conversation_id === id) this.sessionState.title = title
+    },
     async select(id: number): Promise<void> {
       const version = ++this.viewVersion
       this.loading = true
+      this.loadingEarlier = false
       this.error = null
       this.armQueueDispatch()
       try {
-        const messages = await getConversationMessages(id)
+        // 先读运行状态，再取最新一页。并发写入的下一轮会在随后的同步中被识别。
+        const state = this.initialized || this.initializing ? await getConversationState(id) : null
         if (this.viewVersion !== version) return
+        const [messages, folders] = await Promise.all([
+          getConversationMessages(id), listFolders(id).catch(() => []),
+        ])
+        if (this.viewVersion !== version) return
+        // 最后一次异步读取之后再一起切换。旧视图最后输入的草稿、队列均归回原会话。
         this.rememberDraft()
-        this.persistQueue() // 旧会话队列先落盘
-        this.clearSteerEntries() // 插话乐观条目归属旧会话视图，切换即清（在途 POST 一并中断）
+        this.persistQueue()
+        this.clearSteerEntries()
         this.activeId = id
         this.messages = messages
-        // 附件文件夹随会话加载：await 后以 viewVersion 守卫落位（视图已切换则丢弃）；失败保留空列表，不阻断会话加载
-        try {
-          const folders = await listFolders(id)
-          if (this.viewVersion === version) this.folders = folders
-        } catch { if (this.viewVersion === version) this.folders = [] }
-        if (this.viewVersion !== version) return
-        this.sessionState = null
-        this.loadQueue() // 载入目标会话的待发队列
+        this.folders = folders
+        this.sessionState = state
+        this.loadQueue()
         this.loadDraft(id)
         this.pendingUploads = 0
         this.uploading = false
         this.sentEchoAttachments = []
         const run = useRunStore()
-        if (!run.hasLiveStream() && !this.sending) run.reset(id)
+        if (!run.hasLiveStream() && !this.sending) {
+          run.reset(id)
+          if (state) run.restoreState(state)
+        }
         this.saveDraft()
       } catch (e) { if (this.viewVersion === version) this.error = e instanceof Error ? e.message : '会话加载失败，当前消息仍保留' }
       finally { if (this.viewVersion === version) this.loading = false }
-      if (this.initialized && this.viewVersion === version) await this.syncState()
+    },
+    async earlier(): Promise<boolean> {
+      const cid = this.activeId, version = this.viewVersion
+      if (!cid || this.loading || this.loadingEarlier || !this.hasEarlier) return false
+      const before = oldestMessageId(this.messages)
+      this.loadingEarlier = true
+      try {
+        const page = await getConversationMessages(cid, before)
+        if (this.activeId !== cid || this.viewVersion !== version || oldestMessageId(this.messages) !== before) return false
+        this.messages = [...page, ...this.messages]
+        return true
+      } catch (e) {
+        if (this.viewVersion === version) this.error = e instanceof Error ? e.message : '更早的消息加载失败'
+        return false
+      } finally {
+        if (this.viewVersion === version) this.loadingEarlier = false
+      }
+    },
+    /** 追加新消息时保留已展开的历史。两页没有交集时从最新页重新开始，避免中间断档。 */
+    applyLatest(page: ConversationMessage[]): void {
+      const first = oldestMessageId(page)
+      const overlap = this.messages.some(row => row.id === first)
+      this.messages = overlap ? this.messages.filter(row => row.id < first).concat(page) : page
+      this.dedupeSteered()
     },
     startNew(): void {
       const run = useRunStore()
@@ -225,6 +265,7 @@ export const useConversationStore = defineStore('conversation', {
       this.activeId = null
       this.error = null
       this.loading = false
+      this.loadingEarlier = false
       this.messages = []
       this.folders = [] // 新会话无文件夹：清掉旧会话残留，防 chip 跨会话显示
       this.sessionState = null
@@ -253,20 +294,24 @@ export const useConversationStore = defineStore('conversation', {
       const cid = this.activeId, version = this.viewVersion, run = useRunStore()
       if (cid === null || this.syncing || this.loading || this.sending || run.hasLiveStream()) return
       this.syncing = true
+      const current = () => this.activeId === cid && this.viewVersion === version && !this.sending && !run.hasLiveStream()
       try {
         const state = await getConversationState(cid)
-        // 其他窗口仍可能增量写入正在执行的回复。仅在已停止写入且状态未变时复用本地正文。
+        if (!current()) return
         const previous = this.sessionState
-        const unchanged = !state.active_run_id && state.status !== 'running' &&
-          state.message_count === this.messages.length && previous?.conversation_id === cid &&
-          JSON.stringify(state) === JSON.stringify(previous)
-        const messages = unchanged ? this.messages : await getConversationMessages(cid)
-        if (this.activeId !== cid || this.viewVersion !== version || this.sending || run.hasLiveStream()) return
-        this.messages = messages
-        this.dedupeSteered()
+        // 远端流仍在写同一条回复时读最新页。变更标题或本机模型不需要重读历史。
+        const changed = state.active_run_id || state.status === 'running' || previous?.conversation_id !== cid ||
+          previous.active_run_id !== state.active_run_id || previous.latest_run_id !== state.latest_run_id ||
+          previous.status !== state.status || previous.message_count !== state.message_count ||
+          JSON.stringify(previous.questions) !== JSON.stringify(state.questions)
+        if (changed) {
+          const page = await getConversationMessages(cid)
+          if (!current()) return
+          this.applyLatest(page)
+        }
         this.sessionState = state
         run.restoreState(state)
-      } catch (e) { if (this.activeId === cid && this.viewVersion === version) this.error = e instanceof Error ? e.message : '会话同步失败' }
+      } catch (e) { if (current()) this.error = e instanceof Error ? e.message : '会话同步失败' }
       finally { this.syncing = false }
     },
     async sendMessage(message: string, opts: SendMessageOptions = {}): Promise<void> {
@@ -303,8 +348,7 @@ export const useConversationStore = defineStore('conversation', {
         if (conversationId !== null) {
           const history = await getConversationMessages(conversationId)
           if (this.viewVersion !== version) return false
-          this.messages = history
-          this.dedupeSteered() // 插话落库行已进历史：移除对应乐观条目，避免与正式消息重复
+          this.applyLatest(history)
         }
         this.stageSentEcho(attachments)
         await run.sendMessage(message, { ...opts, conversationId, onConversationStarted: id => {
@@ -329,7 +373,7 @@ export const useConversationStore = defineStore('conversation', {
         if (!accepted) run.sentMessage = null
       } catch (e) { if (this.viewVersion === version) this.error = e instanceof Error ? e.message : '发送失败' }
       finally { this.sending = false }
-      if (this.initialized) { await this.syncState(); void this.refresh() }
+      if (this.initialized) await this.syncState()
       return accepted
     },
     /** 挂载 run 终态监听与插话对账（幂等）：busy → 空闲收敛时回退补发未注入的插话并续发队列。 */
@@ -459,8 +503,7 @@ export const useConversationStore = defineStore('conversation', {
       try {
         const messages = await getConversationMessages(cid)
         if (this.activeId !== cid || this.viewVersion !== version) return
-        this.messages = messages
-        this.dedupeSteered()
+        this.applyLatest(messages)
       } catch { /* 拉取失败：乐观条目原样保留 */ }
     },
     /** run 活跃时的入队口径：仅收非空文本并立即落盘。 */

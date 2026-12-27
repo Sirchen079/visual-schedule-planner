@@ -58,12 +58,26 @@ describe('blackboard（show_blackboard → 黑板面板状态）', () => {
     expect(store.blackboard).toBeNull()
     // 重开会话：从 conversation state 恢复
     store.restoreState({
-      conversation_id: 7, active_run_id: null, latest_run_id: null, status: 'idle',
+      conversation_id: 7, title: '重开', active_run_id: null, latest_run_id: null, status: 'idle',
       approvals: [], plan: null, can_resume: false, message_count: 0, archive_count: 0,
       working_rounds: 0, summary: '', model: '', context_window: null,
       blackboard: { title: '恢复页', html: '<b>恢复</b>' },
     })
     expect(store.blackboard).toEqual({ title: '恢复页', html: '<b>恢复</b>' })
+  })
+
+  it('同一会话继续发送保留交互页，新会话不继承', async () => {
+    store.reset(7)
+    const board = { title: '分工表', html: '<button>核对</button>' }
+    store.consume({ v: 1, type: 'blackboard_updated', ...board })
+    vi.spyOn(store, 'openStream').mockResolvedValue()
+    await store.sendMessage('继续这次讨论')
+    expect(store.blackboard).toEqual(board)
+    store.consume({ v: 1, type: 'run_started', run_id: 'round2', conversation_id: 7 })
+    expect(store.blackboard).toEqual(board)
+    store.phase = 'idle'
+    await store.sendMessage('新话题', { conversationId: null })
+    expect(store.blackboard).toBeNull()
   })
 })
 

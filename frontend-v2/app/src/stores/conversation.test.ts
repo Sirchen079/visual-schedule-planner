@@ -59,7 +59,7 @@ describe('conversation store', () => {
       'fetch',
       vi.fn(async (url: string | URL | Request) => {
         calls.push(String(url))
-        if (String(url) === '/ai/conversations') return jsonResponse(CONV_LIST)
+        if (String(url) === '/ai/conversations?limit=31&offset=0') return jsonResponse(CONV_LIST)
         return jsonResponse(CONV_1_MESSAGES)
       }),
     )
@@ -72,7 +72,7 @@ describe('conversation store', () => {
       expect(conv.activeId).toBe(1)
       expect(conv.messages).toHaveLength(2)
       expect(conv.activeTitle).toBe('导入课表')
-      expect(calls.filter((c) => c === '/ai/conversations/1')).toHaveLength(1)
+      expect(calls.filter((c) => c === '/ai/conversations/1?limit=40')).toHaveLength(1)
     } finally {
       vi.unstubAllGlobals()
     }
@@ -80,7 +80,7 @@ describe('conversation store', () => {
 
   it('startNew 清空活跃指针；attachFromRun 在 run_started 回填新会话并刷新列表', async () => {
     const fetchMock = vi.fn(async (url: string | URL | Request) => {
-      if (String(url) === '/ai/conversations') return jsonResponse(CONV_LIST)
+      if (String(url) === '/ai/conversations?limit=31&offset=0') return jsonResponse(CONV_LIST)
       return jsonResponse([])
     })
     vi.stubGlobal('fetch', fetchMock)
@@ -95,7 +95,7 @@ describe('conversation store', () => {
 
       conv.attachFromRun(11)
       expect(conv.activeId).toBe(11)
-      expect(fetchMock).toHaveBeenCalledWith('/ai/conversations', expect.anything()) // 触发列表刷新
+      expect(fetchMock).toHaveBeenCalledWith('/ai/conversations?limit=31&offset=0', expect.anything()) // 触发列表刷新
       // 刷新完成前列表里还没有 11 → 标题回退「会话 11」
       expect(conv.activeTitle).toBe('会话 11')
     } finally {
@@ -299,7 +299,7 @@ describe('运行中插话（steering）', () => {
         streamMessages.push((JSON.parse(String(init?.body ?? '{}')) as { message: string }).message)
         return sseStream(`rq${streamMessages.length}`, 1)
       }
-      if (target === '/ai/conversations/1') {
+      if (target === '/ai/conversations/1?limit=40') {
         // 已确认插话的落库行（steered user 行，id=55）
         return jsonResponse([{ id: 55, role: 'user', display: { text: '插话甲', steered: true }, created_at: '' }])
       }
@@ -486,7 +486,7 @@ describe('运行中插话（steering）', () => {
     const conv = useConversationStore()
     conv.activeId = 1
     conv.sessionState = {
-      conversation_id: 1, active_run_id: 'rX', latest_run_id: 'rX', status: 'running',
+      conversation_id: 1, title: '远端', active_run_id: 'rX', latest_run_id: 'rX', status: 'running',
       approvals: [], plan: null, can_resume: false, message_count: 0, archive_count: 0,
       working_rounds: 0, summary: '', model: '', context_window: null,
     }

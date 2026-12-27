@@ -8,6 +8,7 @@ export interface Workspace { revision: number; state: { active_id: number | null
 export interface BlackboardPage { title: string; html: string }
 export interface ConversationState {
   conversation_id: number
+  title: string
   active_run_id: string | null
   latest_run_id: string | null
   status: string
