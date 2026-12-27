@@ -134,6 +134,17 @@ def test_pdf_marks_drawing_only_page_as_scan_placeholder(tmp_path):
 
 # ---- OCR 占位节替换 ----
 
+def test_page_number_survives_ocr_headings_and_scopes_the_next_page():
+    md = ('## 第 5 页（扫描页）\n\n（此页为扫描图像，等待 OCR 识别）\n\n'
+          '## 第 6 页\n\n补充说明')
+    updated = replace_page_section(md, 5, '# 利润表\n\n## 金额\n\n汇报数据')
+    doc = parsers.doc_from_markdown('pdf', updated)
+    assert [b['location'] for b in doc.blocks] == ['第 5 页（扫描页 · OCR） · 利润表 · 金额', '第 6 页']
+    assert [b['text'] for b in doc.blocks] == ['汇报数据', '补充说明']
+    # Ordinary Markdown headings do not acquire PDF semantics.
+    assert parsers.doc_from_markdown('text', updated).blocks[0]['location'] == '利润表 · 金额'
+
+
 def test_replace_page_section_swaps_placeholder_and_appends_when_missing():
     md = ('## 第 1 页\n\n正文\n\n## 第 2 页（扫描页）\n\n（此页为扫描图像，等待 OCR 识别）\n\n'
           '## 第 3 页\n\n尾页')

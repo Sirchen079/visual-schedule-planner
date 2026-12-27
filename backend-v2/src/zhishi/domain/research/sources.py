@@ -131,18 +131,24 @@ def attach_material(db: Session, project_id: int, file_id: int, storage_root: Pa
     from zhishi.domain.library import service as library
     service.get_project(db, project_id, active=True)
     file = library.get_file(db, file_id)
-    doc = library.ensure_parsed(db, file, storage_root=storage_root)
+    doc = library.ensure_parsed(db, file, storage_root=storage_root, allow_ocr=False)
+    if doc.kind == 'unsupported':
+        raise ValueError('暂不支持该格式。请另存为 DOCX、PDF 或纯文本后上传。')
     text = (doc.text + '\n' + '\n'.join(' | '.join(row) for table in doc.tables for row in table)).strip()
     if doc.kind == 'image' or file.parse_status in ('failed', 'needs_vision') or not text:
         raise ValueError('该材料暂时没有可直接读取的正文；图片请先在对话中说明关键信息，或提供可解析的文本资料')
     reading.ensure_index(db, file_id, storage_root)
     key = pl.fingerprint(f"file:{file.content_sha256 or file.id}")
-    db.execute(insert(ResearchSource).values(project_id=project_id, kind='file',
-        url=f'zhishi:library/{file.id}', url_key=key, title=file.original_name[:300],
-        status='verified', content=text[:8000], library_file_id=file.id, retrieved_at=datetime.now()
-    ).on_conflict_do_nothing(index_elements=['project_id', 'url_key']))
+    # Keep the source id used in plans, and re-link identical bytes only when the old file is gone.
+    material = {'url': f'zhishi:library/{file.id}', 'title': file.original_name[:300],
+        'status': 'verified', 'content': text[:8000], 'library_file_id': file.id, 'retrieved_at': datetime.now()}
+    active = select(LibraryFile.id).where(LibraryFile.id == ResearchSource.library_file_id,
+        LibraryFile.deleted_at.is_(None)).correlate(ResearchSource).exists()
+    db.execute(insert(ResearchSource).values(project_id=project_id, kind='file', url_key=key, **material)
+        .on_conflict_do_update(index_elements=['project_id', 'url_key'], set_=material, where=~active))
     db.commit()
-    row = db.scalar(select(ResearchSource).where(ResearchSource.project_id == project_id, ResearchSource.url_key == key))
+    row = db.scalar(select(ResearchSource).where(ResearchSource.project_id == project_id, ResearchSource.url_key == key)
+        .execution_options(populate_existing=True))
     return service.source_read(db, row)
 
 

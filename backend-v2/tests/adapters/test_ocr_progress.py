@@ -186,6 +186,8 @@ def test_local_read_does_not_dispatch_and_start_sees_committed_file(tmp_path, mo
         assert page['items'][0]['remaining_scan_pages'] == 2
         assert c.post(path + '/reparse').status_code == 422
         assert c.get(path).json()['md_status'] == 'waiting'
-        assert c.post(path + '/reparse').json()['md_status'] == 'pending'
-        assert c.post(path + '/reparse').json()['md_status'] == 'pending'
+        state = c.post(path + '/reparse').json()
+        assert (state['md_status'], state['remaining_scan_pages']) == ('pending', 2)
+        assert c.post(path + '/reparse').json()['remaining_scan_pages'] == 2
+        assert c.patch(path, json={'notes':'抽查'}).json()['remaining_scan_pages'] == 2
         assert calls == [('pending', [2, 3]), ('pending', [2, 3])]

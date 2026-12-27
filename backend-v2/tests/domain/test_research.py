@@ -206,6 +206,32 @@ def test_local_material_dedup_and_cross_project_sources_are_validated(db,tmp_pat
         service.preview_plan(db,another.id,draft(source_ids=[first.id]),now=NOW)
 
 
+@pytest.mark.parametrize("purge", [True, False])
+def test_relink_reuploaded_material_when_original_is_unavailable(db, tmp_path, purge):
+    from zhishi.domain.library import service as library
+    p = project(db)
+    root = tmp_path / 'attachments'
+
+    def upload(name):
+        return library.save_upload(db, storage_root=root, upload=UploadFile(
+            filename=name, file=BytesIO(b'Identical content')))
+
+    one = upload('guide.txt')
+    first = sources.attach_material(db, p.id, one.id, root)
+    library.soft_delete(db, one.id)
+    if purge:
+        library.purge(db, one.id, storage_root=root)
+    two = upload('renamed.txt')
+    restored = sources.attach_material(db, p.id, two.id, root)
+    assert restored.id == first.id
+    assert restored.library_file_id == two.id
+    assert (restored.title, restored.library_state) == ('renamed.txt', 'active')
+    assert restored.document.revision == first.document.revision
+    if not purge:
+        library.restore(db, one.id)
+        assert sources.attach_material(db, p.id, one.id, root).library_file_id == two.id
+
+
 def test_private_url_fails_without_library_import_and_missing_tasks_not_recreated(db):
     p = project(db)
     source = sources.add_source(db,p.id,'http://127.0.0.1/private')

@@ -88,6 +88,16 @@ def test_matches_do_not_require_network_and_isolate_unreadable_files(client):
     assert c.post('/api/materials/search',json={'query':'内容','file_id':999}).status_code == 404
 
 
+def test_damaged_office_file_reports_a_recovery_step_without_the_storage_path(client):
+    doc = add(client, '破损材料.docx', 'broken')
+    err = find(client)['errors'][0]['error']
+    assert 'DOCX' in err and '另存为' in err and 'attachments' not in err
+    retry = client.post(f'/api/files/{doc["id"]}/reparse')
+    assert retry.status_code == 422 and retry.json()['detail'] == err
+    with client.app.state.session_factory() as db:
+        assert 'attachments' not in db.get(LibraryFile, doc['id']).extracted_text
+
+
 def test_media_and_plain_links_do_not_attempt_text_conversion_or_pollute_the_retry_list(client):
     c = client
     items = [add(c, f'附件.{ext}') for ext in ('MP4','webm','mp3','wav','heic','avif','jpg')]
@@ -96,6 +106,7 @@ def test_media_and_plain_links_do_not_attempt_text_conversion_or_pollute_the_ret
     c.post('/api/files', files={'file': ('其他格式', b'ABC', 'audio/x-wav')}).raise_for_status()
     assert page(c, kind='media')['total'] == 8
     assert page(c, kind='document')['total'] == 0
+    assert page(c, kind='attachment', limit=3)['total'] == 8
     errors = find(c)['errors']
     assert len(errors) == 9
     assert all('解析失败' not in row['error'] for row in errors)
@@ -103,6 +114,22 @@ def test_media_and_plain_links_do_not_attempt_text_conversion_or_pollute_the_ret
     assert find(c)['errors'] == errors
     with c.app.state.session_factory() as db:
         assert all(db.get(LibraryFile, f['id']).extracted_text is None for f in items)
+
+
+def test_choose_only_files_and_captured_webpages_for_chat(client):
+    c = client
+    doc = add(c, '材料.txt')
+    for i in (1, 2):
+        c.post('/api/files/links', json={'url': f'https://example.org/{i}', 'title': f'材料{i}'}).raise_for_status()
+    with c.app.state.session_factory() as db:
+        snapshot = db.get(LibraryFile, doc['id'] + 2)
+        snapshot.parse_status = 'parsed'
+        snapshot.extracted_text = '{"kind":"web","text":"本地网页快照"}'
+        db.commit()
+    p = page(c, kind='attachment', query='材料', limit=1)
+    assert p['total'] == 2 and p['items'][0]['original_name'] == '材料2'
+    assert page(c, kind='attachment', offset=1, limit=1)['items'][0]['id'] == doc['id']
+    assert page(c, kind='document')['total'] == 1
 
 
 def test_unchanged_documents_have_no_writes_and_two_queries_per_batch(client):
@@ -207,7 +234,8 @@ def test_reading_position_matches_the_saved_version_and_survives_restore(client)
     assert c.put(save, json={**position,'part':3}).status_code == 409
     assert c.put(save, json={**position,'revision':'0'*64}).status_code == 409
     # Neither agent reads nor a file search move the user's place.
-    assert c.get(material).json()['parts'][0]['part'] == 1
+    opened = c.get(material).json()
+    assert opened['parts'][0]['part'] == 1 and opened['reading_part'] == 2
     assert find(c) == result
     c.patch(route, json={'notes':'已读至第二节'}).raise_for_status()
     assert page(c)['positions'] == {str(fid):position}

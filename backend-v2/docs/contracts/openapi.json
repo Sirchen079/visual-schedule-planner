@@ -15367,7 +15367,8 @@
               "document",
               "media",
               "link",
-              "attention"
+              "attention",
+              "attachment"
             ],
             "title": "Kind",
             "default": "all"
@@ -18279,6 +18280,11 @@
         "properties": {
           "document": {
             "$ref": "#/components/schemas/MaterialSummary"
+          },
+          "reading_part": {
+            "type": "integer",
+            "title": "Reading Part",
+            "default": 1
           },
           "parts": {
             "items": {

@@ -91,7 +91,7 @@ def task_files(task_id: int, db: DbSession):
 def get_file(file_id: int, db: DbSession):
     f = service.LibraryFile
     row = db.execute(select(f, service.remaining_scan_pages()).options(defer(f.extracted_text))
-                     .where(f.id == file_id, f.deleted_at.is_(None))).first()
+                     .where(f.id == file_id, f.deleted_at.is_(None)).execution_options(populate_existing=True)).first()
     if not row:
         raise HTTPException(404, "文件不存在")
     return _file_dict(*row)
@@ -118,7 +118,8 @@ def download(file_id: int, request: Request, db: DbSession):
 @router.patch("/{file_id}", response_model=FileOut)
 def update_notes(file_id: int, body: NotesEdit, db: DbSession):
     try:
-        return _file_dict(service.update_notes(db, file_id, body.notes, body.previous))
+        service.update_notes(db, file_id, body.notes, body.previous)
+        return get_file(file_id, db)
     except LookupError:
         raise HTTPException(404, "文件不存在")
     except ValueError as exc:
@@ -136,7 +137,8 @@ def soft_delete(file_id: int, db: DbSession) -> None:
 @router.post("/{file_id}/restore", response_model=FileOut)
 def restore(file_id: int, db: DbSession):
     try:
-        return _file_dict(service.restore(db, file_id))
+        service.restore(db, file_id)
+        return get_file(file_id, db)
     except LookupError:
         raise HTTPException(404, "文件不存在")
 
@@ -159,7 +161,7 @@ def reparse(file_id: int, request: Request, db: DbSession):
     if row.resource_type != 'file':
         raise HTTPException(400, "链接资源没有可重建的文件正文")
     if row.md_status == "pending":
-        return _file_dict(row)
+        return get_file(file_id, db)
     storage_root = request.app.state.storage_root
     if row.md_status in ("waiting", "failed") and service.markdown_path(storage_root, row.storage_path).is_file():
         from zhishi.agent.ocr import remaining_pages
@@ -169,8 +171,7 @@ def reparse(file_id: int, request: Request, db: DbSession):
                 and remaining_pages(snapshot, path.read_text(encoding='utf-8'))):
             if not service.start_ocr(db, row, storage_root):
                 raise HTTPException(422, "请先在设置中填写扫描件 OCR 服务地址、模型和密钥。")
-            db.refresh(row)
-            return _file_dict(row)
+            return get_file(file_id, db)
     row.parse_status, row.extracted_text, row.md_status = 'pending', None, 'none'
     db.commit()
     try:
@@ -179,8 +180,7 @@ def reparse(file_id: int, request: Request, db: DbSession):
         raise HTTPException(422, str(exc))
     except OSError as exc:
         raise HTTPException(500, "无法写入解析结果，请检查资料库目录。") from exc
-    db.refresh(row)
-    return _file_dict(row)
+    return get_file(file_id, db)
 
 
 @router.post("/{file_id}/attach/{task_id}", response_model=OkOut)

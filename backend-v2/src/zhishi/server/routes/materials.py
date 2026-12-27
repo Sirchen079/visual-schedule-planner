@@ -50,4 +50,4 @@ def read(file_id: int, request: Request, part: int = Query(default=1, ge=1),
          count: int = Query(default=3, ge=1, le=5), revision: str | None = None,
          db: Session = Depends(get_db)):
     return call(reading.read, db, file_id, request.app.state.storage_root,
-                part=part, count=count, revision=revision)
+                part=part, count=count, revision=revision, include_position=True)

@@ -4902,7 +4902,7 @@ export interface components {
              * @default all
              * @enum {string}
              */
-            kind?: "all" | "document" | "media" | "link" | "attention";
+            kind?: "all" | "document" | "media" | "link" | "attention" | "attachment";
             /**
              * Order
              * @default recent
@@ -6072,6 +6072,11 @@ export interface components {
         /** MaterialRead */
         MaterialRead: {
             document: components["schemas"]["MaterialSummary"];
+            /**
+             * Reading Part
+             * @default 1
+             */
+            reading_part?: number;
             /** Parts */
             parts: components["schemas"]["MaterialPart"][];
             /** Next Call */

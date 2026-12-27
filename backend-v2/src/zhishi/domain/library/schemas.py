@@ -14,7 +14,7 @@ class LinkCreate(BaseModel):
 
 class FileQuery(BaseModel):
     query: str = ""
-    kind: Literal["all", "document", "media", "link", "attention"] = "all"
+    kind: Literal["all", "document", "media", "link", "attention", "attachment"] = "all"
     order: Literal["recent", "name", "size"] = "recent"
     offset: int = Field(default=0, ge=0)
     limit: int = Field(default=30, ge=1, le=100)

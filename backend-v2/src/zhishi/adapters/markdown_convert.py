@@ -12,6 +12,7 @@ import re
 from pathlib import Path
 
 _HEADING = re.compile(r'^(#{1,6})\s+(.+?)\s*#*\s*$', re.M)
+_PDF_PAGE = re.compile(r'第 \d+ 页(?:（扫描页(?: · OCR)?）)?')
 _DOCX_HEADING_STYLE = re.compile(r'^(?:heading|标题)\s*(\d)', re.I)
 
 
@@ -165,7 +166,7 @@ def _cell_text(cell) -> str:
         return ''
 
 
-def split_sections(markdown: str) -> list[tuple[str, str]]:
+def split_sections(markdown: str, *, paged: bool = False) -> list[tuple[str, str]]:
     """按 Markdown 标题切节，返回 [(位置标签, 正文)]。无标题时整体一节「正文」；
     位置标签保留最近两级标题路径（如「第 2 章 · 数据来源」），供 read_material
     引用与检索命中展示。"""
@@ -179,12 +180,18 @@ def split_sections(markdown: str) -> list[tuple[str, str]]:
         if head:
             sections.append(('正文（开头）', head))
     path: list[tuple[int, str]] = []
+    page = ''
     for i, match in enumerate(matches):
         end = matches[i + 1].start() if i + 1 < len(matches) else len(markdown)
         level, title = len(match.group(1)), match.group(2).strip()
-        path = [p for p in path if p[0] < level]
-        path.append((level, title))
-        label = ' · '.join(t for _, t in path[-2:])
+        if paged and level == 2 and _PDF_PAGE.fullmatch(title):
+            # OCR can emit its own # or ## titles. The page remains the outermost citation.
+            page = title
+            path.clear()
+        else:
+            path = [p for p in path if p[0] < level]
+            path.append((level, title))
+        label = ' · '.join(([page] if page else []) + [t for _, t in path[-2:]])
         body = markdown[match.end():end].strip()
         sections.append((label, body))
     return sections
@@ -192,7 +199,7 @@ def split_sections(markdown: str) -> list[tuple[str, str]]:
 
 def feed_markdown_blocks(markdown: str, builder) -> None:
     """md 分节灌入 parsers.Blocks（容量/重叠分块由 builder 统一管）。"""
-    for label, body in split_sections(markdown):
+    for label, body in split_sections(markdown, paged=builder.doc.kind == 'pdf'):
         if body:
             builder.add(label, body)
 

@@ -27,6 +27,7 @@ class MaterialPart(BaseModel):
 
 class MaterialRead(BaseModel):
     document: MaterialSummary
+    reading_part: int = 1
     parts: list[MaterialPart]
     next_call: dict | None
     boundary: str

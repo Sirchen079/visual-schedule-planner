@@ -137,7 +137,7 @@ def save_position(db: Session, file_id: int, *, revision: str, part: int):
 
 
 def read(db: Session, file_id: int, storage_root: Path, *, part: int = 1, count: int = 3,
-         revision: str | None = None) -> dict:
+         revision: str | None = None, include_position: bool = False) -> dict:
     if part < 1 or not 1 <= count <= 5:
         raise ValueError('片段编号从1开始，每次读取1至5段。')
     index, name = _document(db, file_id, storage_root)
@@ -152,7 +152,8 @@ def read(db: Session, file_id: int, storage_root: Path, *, part: int = 1, count:
     if not rows:
         raise MaterialConflict('资料正文正在更新，请稍后再试。', file_id)
     next_part = rows[-1].part + 1
-    return {'document':info, 'parts':[part_read(row, index.revision, info['name']) for row in rows],
+    progress = {'reading_part': json.loads(index.metadata_json).get('reading_part', 1)} if include_position else {}
+    return {**progress, 'document':info, 'parts':[part_read(row, index.revision, info['name']) for row in rows],
         'next_call':{'tool':'read_material','args':{'file_id':file_id,'part':next_part,'revision':index.revision}}
             if next_part <= info['total_parts'] else None,
         'boundary':BOUNDARY}

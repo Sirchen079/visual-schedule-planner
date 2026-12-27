@@ -153,6 +153,8 @@ def file_page(db: Session, params: FileQuery):
         stmt = stmt.where(f.resource_type == "file", media if params.kind == "media" else ~media)
     elif params.kind == "link":
         stmt = stmt.where(f.resource_type != "file")
+    elif params.kind == "attachment":
+        stmt = stmt.where(or_(f.resource_type == "file", f.parse_status == "parsed"))
     elif params.kind == "attention":
         stmt = stmt.where(or_((f.parse_status == "failed") & ~media,
                               f.md_status.in_(("waiting", "failed", "pending"))))
@@ -295,6 +297,21 @@ def start_ocr(db: Session, file: LibraryFile, storage_root: Path) -> bool:
     return False
 
 
+def _parse_error(path: Path, exc: Exception) -> str:
+    if not path.is_file():
+        return '找不到原文件，请重新上传。'
+    if isinstance(exc, PermissionError):
+        return '无法读取原文件。请关闭占用它的程序并检查读取权限。'
+    ext = path.suffix.lower()
+    if ext == '.pdf':
+        from pdfminer.pdfdocument import PDFEncryptionError
+        if isinstance(exc, PDFEncryptionError) or isinstance(exc.__context__, PDFEncryptionError):
+            return 'PDF 已加密。请上传可直接打开的副本。'
+    if ext in ('.docx', '.pptx', '.xlsx', '.pdf'):
+        return f'无法读取 {ext[1:].upper()}。请用原软件打开，另存为未加密的副本后上传。'
+    return '无法读取文件。请检查格式和内容，或转换为纯文本后重新上传。'
+
+
 def ensure_parsed(db: Session, file: LibraryFile, *, storage_root: Path,
                   allow_ocr: bool = True) -> ParsedDoc:
     """资料库阅读和检索只建本机索引。对话附件和主动识别允许调度已配置的 OCR。"""
@@ -321,13 +338,14 @@ def ensure_parsed(db: Session, file: LibraryFile, *, storage_root: Path,
         raise ValueError('该链接尚无正文缓存；请先获取网页正文或上传原文件。')
     try:
         doc = parse_file(path)
-    except Exception as exc:  # 解析异常：落 failed 状态并附可读原因
+    except Exception as exc:
+        reason = _parse_error(path, exc)
         file.parse_status = "failed"
         file.md_status = "none"
         file.extracted_text = json.dumps(
-            {"kind": "failed", "text": f"解析失败：{exc}", "tables": []}, ensure_ascii=False)
+            {"kind": "failed", "text": reason, "tables": []}, ensure_ascii=False)
         db.commit()
-        raise ValueError(f'无法解析材料：{str(exc)[:500]}') from exc
+        raise ValueError(reason) from exc
     if doc.kind == "image":
         file.parse_status, file.extracted_text = "needs_vision", doc.to_json()
         file.md_status = "none"
