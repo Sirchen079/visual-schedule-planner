@@ -120,6 +120,21 @@ describe('习惯进度', () => {
 })
 
 describe('目标与关键结果', () => {
+  it('切到其他列表后再次搜索同一目标会重新定位，归档后也能直接找回', async () => {
+    vi.spyOn(goals, 'updateGoal').mockResolvedValue({ ...goal, status: 'archived' })
+    const router = await mount(GoalsView, '/goals?goal=7')
+    await click('.gv-head button:last-child')
+    await vi.waitFor(() => expect(router.currentRoute.value.fullPath).toBe('/goals'))
+    expect(el('.goal-card')).toBeNull()
+    await router.push('/goals?goal=7')
+    await vi.waitFor(() => expect(document.activeElement).toBe(el('.goal-card')))
+    await click('.gc-actions button:nth-child(3)')
+    await vi.waitFor(() => expect(router.currentRoute.value.fullPath).toBe('/goals'))
+    await router.push('/goals?goal=7')
+    await vi.waitFor(() => expect(el('.gc-status')?.textContent).toBe('已归档'))
+    expect(document.activeElement).toBe(el('.goal-card'))
+  })
+
   it('自动计数只能查看；打开归档目标、恢复并定位，不再停在空列表', async () => {
     vi.mocked(goals.listGoals).mockResolvedValue([{ ...goal, status: 'archived' }])
     const api = vi.spyOn(goals, 'updateGoal').mockResolvedValue(goal)

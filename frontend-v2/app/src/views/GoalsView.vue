@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import AppIcon from '../components/AppIcon.vue'
 import DomainState from '../components/domain/DomainState.vue'
 import KeyResultForm from '../components/domain/KeyResultForm.vue'
@@ -10,6 +11,8 @@ import { useLocatedRecord } from '../composables/useLocatedRecord'
 import { restoreGoal, type Goal, type GoalStatus, type KeyResult } from '../api/goals'
 
 const goals = useGoalsStore()
+const route = useRoute()
+const router = useRouter()
 const archive = ref(false)
 const creating = ref(false)
 const editing = ref<Goal>()
@@ -24,6 +27,14 @@ const currentCount = computed(() => (goals.items?.length ?? 0) - archivedCount.v
 const visible = computed(() => goals.items?.filter(g => archive.value === isArchived(g)) ?? [])
 const { id: located, locate } = useLocatedRecord('goal', () => goals.items, goal => { archive.value = isArchived(goal) })
 
+function switchList(archived: boolean) {
+  archive.value = archived
+  located.value = 0
+  if (route.query.goal) void router.replace({ query: { ...route.query, goal: undefined } })
+}
+async function archiveGoal(goal: Goal) {
+  if (await goals.archive(goal.id) && goal.id === located.value) switchList(false)
+}
 function edit(goal?: Goal) {
   goals.actionError = null
   editing.value = goal
@@ -93,8 +104,8 @@ onMounted(() => { void goals.load() })
       </button>
     </Teleport>
     <header class="gv-head" role="group" aria-label="目标列表">
-      <button :aria-pressed="!archive" @click="archive = false">当前目标 <span>{{ currentCount }}</span></button>
-      <button :aria-pressed="archive" @click="archive = true">已归档 <span>{{ archivedCount }}</span></button>
+      <button :aria-pressed="!archive" @click="switchList(false)">当前目标 <span>{{ currentCount }}</span></button>
+      <button :aria-pressed="archive" @click="switchList(true)">已归档 <span>{{ archivedCount }}</span></button>
     </header>
     <div v-if="goals.actionError && !creating && !krGoal" class="action-error" role="alert">
       <AppIcon name="alert" :size="14" /><span>{{ goals.actionError }}</span>
@@ -109,7 +120,7 @@ onMounted(() => { void goals.load() })
       :error="goals.error" :empty="!goals.loading && goals.items !== null && !visible.length"
       :empty-title="archive ? '没有已归档的目标' : '还没有当前目标'" @retry="goals.load()">
       <span v-if="archive">归档后的目标可以在这里查看和恢复。</span>
-      <button v-else-if="archivedCount" class="mini" @click="archive = true">查看 {{ archivedCount }} 个已归档目标</button>
+      <button v-else-if="archivedCount" class="mini" @click="switchList(true)">查看 {{ archivedCount }} 个已归档目标</button>
       <span v-else>点“新建目标”，再用关键结果跟踪进度。</span>
     </DomainState>
 
@@ -126,7 +137,7 @@ onMounted(() => { void goals.load() })
             <button v-if="!archive" class="mini" @click="keyResult(g)"><AppIcon name="plus" :size="12" />关键结果</button>
             <button class="mini" @click="edit(g)">编辑</button>
             <button v-if="archive" class="mini" @click="restoreArchived(g)">恢复到当前目标</button>
-            <button v-else class="mini" @click="goals.archive(g.id)">归档</button>
+            <button v-else class="mini" @click="archiveGoal(g)">归档</button>
             <button class="mini danger" :aria-label="'删除目标 ' + g.title" title="移入回收站" @click="remove(g)">
               <AppIcon name="trash" :size="14"/>
             </button>
