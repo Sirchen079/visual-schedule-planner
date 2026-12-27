@@ -4,6 +4,7 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 from zhishi.domain.models import Base
+from zhishi.infra.search_text import matches_formatted, question_text
 
 
 def make_engine(db_path: Path) -> Engine:
@@ -14,6 +15,8 @@ def make_engine(db_path: Path) -> Engine:
     def _set_pragma(dbapi_conn, _record):
         # SQLite 的 lower 仅支持 ASCII，检索与界面摘要均按 Unicode 转小写。
         dbapi_conn.create_function("search_lower", 1, lambda s: s.lower() if s else s, deterministic=True)
+        dbapi_conn.create_function("matches_formatted", 2, matches_formatted, deterministic=True)
+        dbapi_conn.create_function("question_text", 3, question_text, deterministic=True)
         cur = dbapi_conn.cursor()
         cur.execute("PRAGMA journal_mode=WAL")
         cur.execute("PRAGMA foreign_keys=ON")

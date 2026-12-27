@@ -1591,12 +1591,49 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Conversation Detail */
+        /**
+         * Conversation Detail
+         * @description 按消息编号取更早的记录；同轮插话与回复一起返回。省略分页参数沿用完整列表。
+         */
         get: operations["conversation_detail_ai_conversations__cid__get"];
         put?: never;
         post?: never;
         /** Delete Conversation */
         delete: operations["delete_conversation_ai_conversations__cid__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ai/conversations/{cid}/context/{mid}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Conversation Context */
+        get: operations["conversation_context_ai_conversations__cid__context__mid__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ai/conversations/{cid}/markdown": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Export Conversation */
+        post: operations["export_conversation_ai_conversations__cid__markdown_post"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -4055,6 +4092,17 @@ export interface components {
             /** Items */
             items: components["schemas"]["ConflictItemOut"][];
         };
+        /** ConversationContext */
+        ConversationContext: {
+            /** Title */
+            title: string;
+            /** Messages */
+            messages: components["schemas"]["TranscriptMessage"][];
+            /** Has Older */
+            has_older: boolean;
+            /** Has Newer */
+            has_newer: boolean;
+        };
         /**
          * ConversationOut
          * @description 会话列表项：updated_at 为 ISO 串。
@@ -4066,11 +4114,15 @@ export interface components {
             title: string;
             /** Updated At */
             updated_at: string;
+            /** Preview */
+            preview?: string | null;
         };
         /** ConversationStateOut */
         ConversationStateOut: {
             /** Conversation Id */
             conversation_id: number;
+            /** Title */
+            title: string;
             /** Active Run Id */
             active_run_id: string | null;
             /** Latest Run Id */
@@ -5557,6 +5609,8 @@ export interface components {
             day?: string | null;
             /** Clock */
             clock?: string | null;
+            /** Message Id */
+            message_id?: number | null;
         };
         /** LogInput */
         LogInput: {
@@ -6964,6 +7018,8 @@ export interface components {
              * @default 0
              */
             offset?: number;
+            /** Conversation Id */
+            conversation_id?: number | null;
         };
         /** SeriesPreviewOut */
         SeriesPreviewOut: {
@@ -7646,6 +7702,27 @@ export interface components {
             arg_pattern: string;
             /** Created At */
             created_at: string;
+        };
+        /** TranscriptMessage */
+        TranscriptMessage: {
+            /** Id */
+            id: number;
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "user" | "assistant";
+            /** Created At */
+            created_at: string;
+            /** Text */
+            text: string;
+            /** Attachments */
+            attachments: string[];
+            /**
+             * Question Text
+             * @default
+             */
+            question_text?: string;
         };
         /** Unassigned */
         Unassigned: {
@@ -11513,7 +11590,11 @@ export interface operations {
     };
     list_conversations_ai_conversations_get: {
         parameters: {
-            query?: never;
+            query?: {
+                limit?: number | null;
+                offset?: number;
+                ids?: number[] | null;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -11529,11 +11610,23 @@ export interface operations {
                     "application/json": components["schemas"]["ConversationOut"][];
                 };
             };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
         };
     };
     conversation_detail_ai_conversations__cid__get: {
         parameters: {
-            query?: never;
+            query?: {
+                limit?: number | null;
+                before?: number | null;
+            };
             header?: never;
             path: {
                 cid: number;
@@ -11579,6 +11672,72 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    conversation_context_ai_conversations__cid__context__mid__get: {
+        parameters: {
+            query?: {
+                direction?: "before" | "around" | "after";
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                cid: number;
+                mid: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConversationContext"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    export_conversation_ai_conversations__cid__markdown_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cid: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/markdown": unknown;
+                };
             };
             /** @description Validation Error */
             422: {

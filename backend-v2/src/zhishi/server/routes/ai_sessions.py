@@ -69,6 +69,7 @@ def save_workspace(surface: Surface, body: WorkspaceOut, db: Database):
 
 class ConversationStateOut(BaseModel):
     conversation_id: int
+    title: str
     active_run_id: str | None
     latest_run_id: str | None
     status: str
@@ -141,7 +142,8 @@ def conversation_state(cid: int, request: Request, db: Database):
     conv = db.get(AIConversation,cid)
     if conv is None:
         raise HTTPException(404, '会话不存在')
-    latest = db.scalar(select(AIRun).where(AIRun.conversation_id==cid).order_by(AIRun.created_at.desc()).limit(1))
+    latest = db.execute(select(AIRun.run_id, AIRun.status).where(
+        AIRun.conversation_id == cid).order_by(AIRun.created_at.desc()).limit(1)).first()
     actions = []
     questions = []
     if latest and latest.status in ('awaiting_approval', 'awaiting_input') and not _batch_consumed(db, {latest.run_id}):
@@ -159,7 +161,7 @@ def conversation_state(cid: int, request: Request, db: Database):
     rounds = metadata(last).get('working_rounds')
     if rounds is None:
         rounds = len(_round_starts(_raw_conversation_history(db, cid) or []))
-    cfg = db.scalar(select(AIConfig).where(AIConfig.enabled.is_(True)))
+    cfg = db.execute(select(AIConfig.model, AIConfig.context_window).where(AIConfig.enabled.is_(True))).first()
     approvals = []
     for action in actions:
         args = metadata(action.args_json)
@@ -168,7 +170,7 @@ def conversation_state(cid: int, request: Request, db: Database):
             'grant_available': grant_available(action.tool_name), 'status': action.status,
             **current_day_review(db, action, args),
         })
-    return ConversationStateOut(conversation_id=cid,
+    return ConversationStateOut(conversation_id=cid, title=conv.title,
         active_run_id=request.app.state.active_runs.get(cid),
         latest_run_id=latest.run_id if latest else None, status=latest.status if latest else 'idle',
         approvals=approvals,
@@ -211,13 +213,15 @@ def rename_conversation(cid: int, body: ConversationTitleIn, db: Database):
     title = body.title.strip()
     if not title:
         raise HTTPException(422, '标题不能为空白')
-    conv.title = title
+    # 手动命名不改变上次对话时间和列表顺序。
+    values = dict(title=title, updated_at=AIConversation.updated_at)
     meta = metadata(conv.meta_json)
     if 'title_auto' in meta:
         meta.pop('title_auto')
-        conv.meta_json = json.dumps(meta, ensure_ascii=False)
+        values['meta_json'] = json.dumps(meta, ensure_ascii=False)
+    db.execute(update(AIConversation).where(AIConversation.id == cid).values(**values))
     db.commit()
-    return ConversationTitleOut(id=conv.id, title=conv.title)
+    return ConversationTitleOut(id=cid, title=title)
 
 
 @router.post('/runtime/update-prepare')

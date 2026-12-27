@@ -18,6 +18,8 @@ from zhishi.agent.providers import ReasoningEffort, PromptCacheMode, validate_re
 from zhishi.agent.runtime import AgentRuntime
 from zhishi.agent.cache_metrics import CacheStats, cache_stats
 from zhishi.adapters.model_catalog import ModelCatalogRequest, ModelCatalogResponse
+from zhishi.domain import conversation_history
+from zhishi.infra.search_text import message_text
 from zhishi.domain.models import AIConfig, AIConversation, AIMessage, AIUsageLog
 
 
@@ -59,6 +61,7 @@ class ConversationOut(BaseModel):
     id: int
     title: str
     updated_at: str
+    preview: str | None = None
 
 
 class MessageOut(BaseModel):
@@ -691,42 +694,75 @@ async def steer(cid: int, body: SteerBody, request: Request):
     return SteerOut(run_id=run_id, accepted=True)
 
 
-@router.get("/conversations", response_model=list[ConversationOut])
-def list_conversations(db: Session = Depends(get_db)):
-    rows = db.scalars(select(AIConversation).order_by(AIConversation.updated_at.desc())).all()
-    return [{"id": r.id, "title": r.title,
-             "updated_at": r.updated_at.isoformat()} for r in rows]
+@router.get("/conversations", response_model=list[ConversationOut], response_model_exclude_unset=True)
+def list_conversations(
+    limit: int | None = Query(None, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    ids: list[int] | None = Query(None),
+    db: Session = Depends(get_db),
+):
+    stmt = select(AIConversation.id, AIConversation.title, AIConversation.updated_at)
+    if ids is not None:
+        stmt = stmt.where(AIConversation.id.in_(ids))
+    if limit is not None:
+        stmt = stmt.add_columns(conversation_history.latest_preview().label('preview')).limit(limit)
+    rows = db.execute(stmt.order_by(AIConversation.updated_at.desc(), AIConversation.id.desc()).offset(offset))
+    result = []
+    for row in rows.mappings():
+        item = dict(row, updated_at=row.updated_at.isoformat())
+        if item.get('preview'):
+            item['preview'] = message_text(item['preview'])
+        result.append(item)
+    return result
+
+
+def _conversation_title(db: Session, cid: int) -> str:
+    title = db.scalar(select(AIConversation.title).where(AIConversation.id == cid))
+    if title is None:
+        raise HTTPException(404, '会话不存在')
+    return title
 
 
 @router.get("/conversations/{cid}", response_model=list[MessageOut])
-def conversation_detail(cid: int, db: Session = Depends(get_db)):
-    if db.get(AIConversation, cid) is None:
-        raise HTTPException(404, '会话不存在')
-    # 每条助手消息都带一份完整上下文。对话面板只展示该条消息的正文与工具记录。
-    rows = db.execute(select(AIMessage.id, AIMessage.role, AIMessage.display_json, AIMessage.created_at)
-                      .where(AIMessage.conversation_id == cid).order_by(AIMessage.id))
-    from zhishi.agent.user_input import to_read
-    from zhishi.domain.models import AIUserInput
-    questions = {}
-    for row in db.scalars(select(AIUserInput).where(AIUserInput.conversation_id == cid)):
-        questions.setdefault(row.run_id, []).append(to_read(row).model_dump())
-    result = []
-    for message in rows:
-        display = json.loads(message.display_json)
-        if message.role == 'assistant' and display.get('run_id') in questions:
-            display['questions'] = questions[display['run_id']]
-        result.append({'id': message.id, 'role': message.role, 'display': display,
-                       'created_at': message.created_at.isoformat()})
-    # 运行中插话行落库时间晚于该轮助手行，按 run_id 归位到其前——
-    # 与模型实际消化顺序（插话 → 助手续答）一致；无锚点（理论不可达）保持原位。
-    steered = [item for item in result
-               if item['role'] == 'user' and item['display'].get('steered')]
-    for item in steered:
-        result.remove(item)
-        anchor = next((r for r in result if r['role'] == 'assistant'
-                       and r['display'].get('run_id') == item['display'].get('run_id')), None)
-        result.insert(result.index(anchor) if anchor is not None else len(result), item)
-    return result
+def conversation_detail(cid: int, limit: int | None = Query(None, ge=1, le=200),
+                        before: int | None = Query(None, gt=0), db: Session = Depends(get_db)):
+    """按消息编号取更早的记录；同轮插话与回复一起返回。省略分页参数沿用完整列表。"""
+    _conversation_title(db, cid)
+    return conversation_history.detail(db, cid, limit, before)
+
+
+class TranscriptMessage(BaseModel):
+    id: int
+    role: Literal['user', 'assistant']
+    created_at: str
+    text: str
+    attachments: list[str]
+    question_text: str = ''
+
+
+class ConversationContext(BaseModel):
+    title: str
+    messages: list[TranscriptMessage]
+    has_older: bool
+    has_newer: bool
+
+
+@router.get("/conversations/{cid}/context/{mid}", response_model=ConversationContext)
+def conversation_context(cid: int, mid: int, direction: Literal['before', 'around', 'after'] = 'around',
+                         limit: int = Query(12, ge=2, le=100), db: Session = Depends(get_db)):
+    title = _conversation_title(db, cid)
+    result = conversation_history.context(db, cid, mid, direction, limit)
+    if result is None:
+        raise HTTPException(404, '这条消息已不在该会话中')
+    return dict(result, title=title)
+
+
+@router.post("/conversations/{cid}/markdown", response_class=Response,
+             responses={200: {"content": {"text/markdown": {}}}})
+def export_conversation(cid: int, db: Session = Depends(get_db)):
+    title = _conversation_title(db, cid)
+    return Response(conversation_history.markdown(db, cid, title), media_type='text/markdown',
+                    headers={'Cache-Control': 'no-store'})
 
 
 @router.delete("/conversations/{cid}", status_code=204)

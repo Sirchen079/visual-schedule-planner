@@ -63,6 +63,9 @@ def _ensure_schema(engine) -> None:
                     """)
         conn.exec_driver_sql('CREATE UNIQUE INDEX IF NOT EXISTS ux_notification_dedupe_key ON notification_logs(dedupe_key)')
         conn.exec_driver_sql('CREATE INDEX IF NOT EXISTS ix_inbox_target ON inbox_items(kind, target_id)')
+        conn.exec_driver_sql('CREATE INDEX IF NOT EXISTS ix_conversation_updated ON ai_conversations(updated_at, id)')
+        conn.exec_driver_sql('CREATE INDEX IF NOT EXISTS ix_message_in_conversation ON ai_messages(conversation_id, id)')
+        conn.exec_driver_sql('CREATE INDEX IF NOT EXISTS ix_run_in_conversation ON ai_runs(conversation_id, created_at)')
         conn.exec_driver_sql('CREATE INDEX IF NOT EXISTS ix_notification_recent ON notification_logs(remind_at, id)')
         conn.exec_driver_sql('CREATE INDEX IF NOT EXISTS ix_notification_unread '
                              'ON notification_logs(remind_at, id) WHERE read_at IS NULL')

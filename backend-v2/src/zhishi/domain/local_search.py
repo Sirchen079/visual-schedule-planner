@@ -5,9 +5,10 @@ from datetime import date
 from typing import Literal
 
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy import and_, case, func, literal, or_, select, tuple_
 from sqlalchemy.orm import Session, load_only, selectinload
 
+from zhishi.domain.conversation_history import latest_preview
 from zhishi.domain.inbox.service import SEARCH_FIELDS
 from zhishi.domain.inbox.service import matches as matches_inbox
 from zhishi.domain.journal.collection import MOODS
@@ -15,7 +16,9 @@ from zhishi.domain.journal.collection import matches as matches_journal
 from zhishi.domain.ledger.service import matches_entry, money
 from zhishi.domain.models import (
     AIConversation,
+    AIMessage,
     AIReport,
+    AIUserInput,
     Bill,
     BillOccurrence,
     Event,
@@ -37,7 +40,7 @@ from zhishi.domain.review import matches as matches_report
 from zhishi.domain.schedule.service import occurrence_day
 from zhishi.domain.tasks.deadlines import deadline_time
 from zhishi.infra.local_clock import local_now
-from zhishi.infra.search_text import contains_text, normalized
+from zhishi.infra.search_text import contains_text, message_text, normalized
 
 Kind = Literal[
     "task", "event", "journal", "file", "project", "chat", "habit", "goal", "ledger", "bill", "report", "inbox"
@@ -50,6 +53,7 @@ class SearchRequest(BaseModel):
     scope: Kind | Literal["all"] = "all"
     limit: int = Field(4, ge=1, le=100)
     offset: int = Field(0, ge=0)
+    conversation_id: int | None = Field(None, gt=0)
 
 
 class LocalSearchHit(BaseModel):
@@ -60,6 +64,7 @@ class LocalSearchHit(BaseModel):
     detail: str = ""
     day: date | None = None
     clock: str | None = None
+    message_id: int | None = None
 
 
 class SearchGroup(BaseModel):
@@ -73,6 +78,85 @@ def _snippet(text: str, query: str) -> str:
     left = max(0, pos - 10)
     right = max(0, pos) + min(len(query), 120) + 42
     return ("…" if left else "") + text[left:right].strip() + ("…" if right < len(text) else "")
+
+
+def _chat_search(db: Session, request: SearchRequest, term: str) -> SearchGroup:
+    """明确选择对话后才匹配消息。正文、问答、附件名按消息去重。"""
+    group = SearchGroup(kind='chat', total=0, items=[])
+    if not term:
+        return group
+
+    conv, msg = AIConversation, AIMessage
+    body = func.json_extract(msg.display_json, '$.text')
+    files = func.json_each(msg.display_json, '$.attachments').table_valued('value')
+    names = select(1).select_from(files).where(
+        contains_text(func.json_extract(files.c.value, '$.name'), term)
+    ).correlate(msg).exists()
+    q = AIUserInput
+    card = func.question_text(q.questions_json, q.answer_json, q.status)
+    questions = select(q.id, q.conversation_id, q.run_id, card.label('content')).where(contains_text(card, term))
+    if request.conversation_id is not None:
+        questions = questions.where(q.conversation_id == request.conversation_id)
+    cards = questions.cte('cards')
+    run_id = func.json_extract(msg.display_json, '$.run_id')
+    has_card = tuple_(msg.conversation_id, run_id).in_(select(cards.c.conversation_id, cards.c.run_id))
+    matches = select(
+        msg.conversation_id.label('cid'), msg.id.label('mid'), msg.created_at.label('stamp'),
+        literal(2).label('rank'),
+    ).where(
+        msg.role.in_(('user', 'assistant')),
+        or_(contains_text(body, term), and_(msg.role == 'user', names), func.matches_formatted(body, term),
+            and_(msg.role == 'assistant', has_card)),
+    )
+    if request.conversation_id is not None:
+        matches = matches.where(msg.conversation_id == request.conversation_id)
+    else:
+        titles = select(
+            conv.id.label('cid'), literal(None).label('mid'), conv.updated_at.label('stamp'),
+            case((normalized(conv.title, term) == term, 0), else_=1).label('rank'),
+        ).where(contains_text(conv.title, term))
+        matches = titles.union_all(matches)
+
+    # 只给本页加载正文和文件名，统计总数时不搬运消息内容。
+    hits = matches.subquery()
+    page = select(hits, func.count().over().label('total')).order_by(
+        hits.c.rank, hits.c.stamp.desc(), hits.c.cid.desc(), hits.c.mid.desc(),
+    ).limit(request.limit).offset(request.offset).subquery()
+    matching_card = select(cards.c.content).where(
+        cards.c.conversation_id == msg.conversation_id, cards.c.run_id == run_id,
+    ).order_by(cards.c.id).limit(1).correlate(msg).scalar_subquery()
+    rows = db.execute(select(
+        page, conv.title, msg.role, body.label('body'),
+        case((page.c.mid.is_(None), latest_preview())).label('preview'),
+        matching_card.label('card'),
+        func.json_extract(msg.display_json, '$.attachments').label('files'),
+    ).select_from(page).join(conv, conv.id == page.c.cid).outerjoin(msg, msg.id == page.c.mid).order_by(
+        page.c.rank, page.c.stamp.desc(), page.c.cid.desc(), page.c.mid.desc(),
+    ))
+    for row in rows:
+        group.total = row.total
+        hit = LocalSearchHit(id=row.cid, message_id=row.mid, title=row.title,
+                             day=row.stamp.date(), clock=row.stamp.strftime('%H:%M'))
+        if row.mid is None and row.preview:
+            hit.field = '最近发送'
+            hit.excerpt = message_text(row.preview)
+        if row.mid is not None:
+            author = '我' if row.role == 'user' else '知时'
+            plain = message_text(row.body) if row.body else ''
+            if term in plain.lower() or term in (row.body or '').lower():
+                hit.field = author
+                hit.excerpt = _snippet(plain if term in plain.lower() else row.body, term)
+            elif row.role == 'assistant':
+                hit.field = '问答'
+                hit.excerpt = _snippet(row.card, term)
+            else:
+                hit.field = '附件'
+                name = next(a['name'] for a in json.loads(row.files) if term in a['name'].lower())
+                hit.excerpt = _snippet(name, term)
+        group.items.append(hit)
+    if not group.items and request.offset:
+        group.total = db.scalar(select(func.count()).select_from(hits))
+    return group
 
 
 def search(db: Session, request: SearchRequest) -> list[SearchGroup]:
@@ -248,7 +332,9 @@ def search(db: Session, request: SearchRequest) -> list[SearchGroup]:
             ),
         )
 
-    if request.scope in ("all", "chat"):
+    if request.scope == 'chat':
+        groups.append(_chat_search(db, request, term))
+    elif request.scope == 'all':
         stmt = (
             select(AIConversation)
             .options(

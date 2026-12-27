@@ -5145,17 +5145,77 @@
         ],
         "summary": "List Conversations",
         "operationId": "list_conversations_ai_conversations_get",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 200,
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
+            "name": "ids",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "integer"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ids"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
+                  "type": "array",
                   "items": {
                     "$ref": "#/components/schemas/ConversationOut"
                   },
-                  "type": "array",
                   "title": "Response List Conversations Ai Conversations Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -5169,6 +5229,7 @@
           "ai"
         ],
         "summary": "Conversation Detail",
+        "description": "按消息编号取更早的记录；同轮插话与回复一起返回。省略分页参数沿用完整列表。",
         "operationId": "conversation_detail_ai_conversations__cid__get",
         "parameters": [
           {
@@ -5178,6 +5239,41 @@
             "schema": {
               "type": "integer",
               "title": "Cid"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 200,
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "exclusiveMinimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before"
             }
           }
         ],
@@ -5228,6 +5324,122 @@
         "responses": {
           "204": {
             "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ai/conversations/{cid}/context/{mid}": {
+      "get": {
+        "tags": [
+          "ai"
+        ],
+        "summary": "Conversation Context",
+        "operationId": "conversation_context_ai_conversations__cid__context__mid__get",
+        "parameters": [
+          {
+            "name": "cid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Cid"
+            }
+          },
+          {
+            "name": "mid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Mid"
+            }
+          },
+          {
+            "name": "direction",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "before",
+                "around",
+                "after"
+              ],
+              "type": "string",
+              "default": "around",
+              "title": "Direction"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 2,
+              "default": 12,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConversationContext"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ai/conversations/{cid}/markdown": {
+      "post": {
+        "tags": [
+          "ai"
+        ],
+        "summary": "Export Conversation",
+        "operationId": "export_conversation_ai_conversations__cid__markdown_post",
+        "parameters": [
+          {
+            "name": "cid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Cid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/markdown": {}
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -12867,6 +13079,37 @@
         ],
         "title": "ConflictOut"
       },
+      "ConversationContext": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "messages": {
+            "items": {
+              "$ref": "#/components/schemas/TranscriptMessage"
+            },
+            "type": "array",
+            "title": "Messages"
+          },
+          "has_older": {
+            "type": "boolean",
+            "title": "Has Older"
+          },
+          "has_newer": {
+            "type": "boolean",
+            "title": "Has Newer"
+          }
+        },
+        "type": "object",
+        "required": [
+          "title",
+          "messages",
+          "has_older",
+          "has_newer"
+        ],
+        "title": "ConversationContext"
+      },
       "ConversationOut": {
         "properties": {
           "id": {
@@ -12880,6 +13123,17 @@
           "updated_at": {
             "type": "string",
             "title": "Updated At"
+          },
+          "preview": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preview"
           }
         },
         "type": "object",
@@ -12896,6 +13150,10 @@
           "conversation_id": {
             "type": "integer",
             "title": "Conversation Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
           },
           "active_run_id": {
             "anyOf": [
@@ -13012,6 +13270,7 @@
         "type": "object",
         "required": [
           "conversation_id",
+          "title",
           "active_run_id",
           "latest_run_id",
           "status",
@@ -16839,6 +17098,17 @@
               }
             ],
             "title": "Clock"
+          },
+          "message_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message Id"
           }
         },
         "type": "object",
@@ -20193,6 +20463,18 @@
             "minimum": 0.0,
             "title": "Offset",
             "default": 0
+          },
+          "conversation_id": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conversation Id"
           }
         },
         "type": "object",
@@ -22096,6 +22378,51 @@
         ],
         "title": "ToolGrantOut",
         "description": "「始终允许」规则（可审计、可撤销）。"
+      },
+      "TranscriptMessage": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "user",
+              "assistant"
+            ],
+            "title": "Role"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "attachments": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Attachments"
+          },
+          "question_text": {
+            "type": "string",
+            "title": "Question Text",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "role",
+          "created_at",
+          "text",
+          "attachments"
+        ],
+        "title": "TranscriptMessage"
       },
       "Unassigned": {
         "properties": {
