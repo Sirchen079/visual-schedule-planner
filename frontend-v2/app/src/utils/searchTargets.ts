@@ -12,6 +12,10 @@ export const sources: Record<SearchScope, { label: string; placeholder: string; 
   file: { label: '资料', placeholder: '资料名或备注', icon: 'library' },
   project: { label: '研究', placeholder: '学习与研究项目的标题', icon: 'research' },
   chat: { label: '对话', placeholder: '对话标题', icon: 'chat' },
+  habit: { label: '习惯', placeholder: '习惯名称或备注', icon: 'habits' },
+  goal: { label: '目标', placeholder: '目标、备注、关键结果、关联习惯或任务标签', icon: 'goals' },
+  ledger: { label: '账目', placeholder: '分类、商户、账户、备注、金额或 #编号', icon: 'ledger' },
+  bill: { label: '账单', placeholder: '账单名称、收款方、分类、账户或备注', icon: 'ledger' },
 }
 export const scopes = Object.keys(sources) as SearchScope[]
 
@@ -62,6 +66,10 @@ export function hitTarget(kind: SearchKind, hit: SearchHit) {
     case 'file': return '/library?item=' + hit.id
     case 'project': return '/research?project=' + hit.id
     case 'chat': return '/chat?conversation=' + hit.id
+    case 'goal': return '/goals?goal=' + hit.id
+    case 'habit': return '/habits?habit=' + hit.id
+    case 'ledger': return '/ledger?entry=' + hit.id
+    case 'bill': return '/ledger?bill=' + hit.id
   }
 }
 

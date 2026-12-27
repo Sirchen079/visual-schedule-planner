@@ -6358,7 +6358,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "task" | "event" | "journal" | "file" | "project" | "chat";
+            kind: "task" | "event" | "journal" | "file" | "project" | "chat" | "habit" | "goal" | "ledger" | "bill";
             /** Total */
             total: number;
             /** Items */
@@ -6381,7 +6381,7 @@ export interface components {
              * Scope
              * @default all
              */
-            scope?: ("task" | "event" | "journal" | "file" | "project" | "chat") | "all";
+            scope?: ("task" | "event" | "journal" | "file" | "project" | "chat" | "habit" | "goal" | "ledger" | "bill") | "all";
             /**
              * Limit
              * @default 4

@@ -5,13 +5,20 @@ from typing import Literal
 
 from dateutil.rrule import rrulestr
 from pydantic import BaseModel, Field
-from sqlalchemy import String, case, cast, func, or_, select
+from sqlalchemy import String, and_, case, cast, func, or_, select
 from sqlalchemy.orm import Session, load_only, selectinload
 
+from zhishi.domain.ledger.service import matches_entry, money
 from zhishi.domain.models import (
     AIConversation,
+    Bill,
+    BillOccurrence,
     Event,
+    Goal,
+    Habit,
     JournalEntry,
+    KeyResult,
+    LedgerEntry,
     LibraryFile,
     ResearchProject,
     Subtask,
@@ -23,8 +30,11 @@ from zhishi.domain.models import (
 from zhishi.domain.schedule.schemas import reminder_recurrence_supported
 from zhishi.domain.tasks.deadlines import deadline_time
 from zhishi.infra.local_clock import local_now
+from zhishi.infra.search_text import contains_text, normalized
 
-Kind = Literal["task", "event", "journal", "file", "project", "chat"]
+Kind = Literal[
+    "task", "event", "journal", "file", "project", "chat", "habit", "goal", "ledger", "bill"
+]
 MOODS = {"calm": "平静", "focused": "专注", "happy": "愉快", "tired": "疲惫", "anxious": "焦虑"}
 STATUS = {"todo": "待办", "doing": "进行中", "done": "已完成"}
 
@@ -78,15 +88,16 @@ def search(db: Session, request: SearchRequest) -> list[SearchGroup]:
     today = local_now().date()
     groups = []
 
-    # 中文、日期等无大小写的查询直接用 SQLite 匹配，英文和其他字母与前端统一。
-    ignore_case = term.upper() != term
-
-    def normalized(column):
-        return func.search_lower(column) if ignore_case else column
-
     def contains(column):
-        # instr 按原文匹配 % 和 _，不把它们当成 SQL 通配符。
-        return func.instr(normalized(column), term) > 0
+        return contains_text(column, term)
+
+    def annotate(hit, *fields):
+        if term not in hit.title.lower():
+            for label, value in fields:
+                if value and term in value.lower():
+                    hit.field, hit.excerpt = label, _snippet(value, term)
+                    break
+        return hit
 
     def group(kind: Kind, stmt, render):
         total = 0
@@ -98,7 +109,7 @@ def search(db: Session, request: SearchRequest) -> list[SearchGroup]:
         groups.append(SearchGroup(kind=kind, total=total, items=[render(*row) for row in rows]))
 
     def rank(title):
-        return case((normalized(title) == term, 0), (contains(title), 1), else_=2)
+        return case((normalized(title, term) == term, 0), (contains(title), 1), else_=2)
 
     if request.scope in ("all", "task"):
         notes = select(TaskScheduleEntry.task_id).where(contains(TaskScheduleEntry.note))
@@ -141,17 +152,13 @@ def search(db: Session, request: SearchRequest) -> list[SearchGroup]:
                 day=task.due_date.date() if task.due_date else None,
                 clock=deadline_time(task),
             )
-            if term not in task.title.lower():
-                for field, value in (
-                    *(("子任务", s.title) for s in task.subtasks),
-                    *(("标签", tag.name) for tag in task.tags),
-                    ("说明", task.notes),
-                    ("排期备注", note or ""),
-                ):
-                    if term in value.lower():
-                        hit.field, hit.excerpt = field, _snippet(value, term)
-                        break
-            return hit
+            return annotate(
+                hit,
+                *(("子任务", s.title) for s in task.subtasks),
+                *(("标签", tag.name) for tag in task.tags),
+                ("说明", task.notes),
+                ("排期备注", note),
+            )
 
         group("task", stmt, task_hit)
 
@@ -170,12 +177,7 @@ def search(db: Session, request: SearchRequest) -> list[SearchGroup]:
                 clock=event.start_time,
                 detail="重复日程" if event.recur_rrule else "",
             )
-            if term not in event.title.lower():
-                if term in event.location.lower():
-                    hit.field, hit.excerpt = "地点", _snippet(event.location, term)
-                else:
-                    hit.field, hit.excerpt = "备注", _snippet(event.notes, term)
-            return hit
+            return annotate(hit, ("地点", event.location), ("备注", event.notes))
 
         group("event", stmt, event_hit)
 
@@ -233,9 +235,7 @@ def search(db: Session, request: SearchRequest) -> list[SearchGroup]:
 
         def file_hit(row):
             hit = LocalSearchHit(id=row.id, title=row.original_name, day=row.uploaded_at.date())
-            if term not in row.original_name.lower():
-                hit.field, hit.excerpt = "备注", _snippet(row.notes, term)
-            return hit
+            return annotate(hit, ("备注", row.notes))
 
         group("file", stmt, file_hit)
 
@@ -288,4 +288,114 @@ def search(db: Session, request: SearchRequest) -> list[SearchGroup]:
             stmt,
             lambda row: LocalSearchHit(id=row.id, title=row.title, day=row.updated_at.date()),
         )
+
+    if request.scope in ("all", "habit"):
+        stmt = (
+            select(Habit)
+            .where(
+                Habit.deleted_at.is_(None),
+                or_(contains(Habit.name), contains(Habit.notes)),
+            )
+            .order_by(rank(Habit.name), Habit.sort_order, Habit.id)
+        )
+
+        def habit_hit(row):
+            unit = "周" if row.period == "weekly" else "日"
+            hit = LocalSearchHit(
+                id=row.id, title=row.name, detail=f"每{unit} {row.target_count} 次 · #{row.id}"
+            )
+            return annotate(hit, ("备注", row.notes))
+
+        group("habit", stmt, habit_hit)
+
+    if request.scope in ("all", "goal"):
+        matching_kr = select(KeyResult.goal_id).where(
+            or_(contains(KeyResult.title), contains(KeyResult.link))
+        )
+        stmt = (
+            select(Goal)
+            .where(
+                Goal.deleted_at.is_(None),
+                or_(contains(Goal.title), contains(Goal.notes), Goal.id.in_(matching_kr)),
+            )
+            .options(selectinload(Goal.key_results).load_only(KeyResult.title, KeyResult.link))
+            .order_by(Goal.status == "archived", rank(Goal.title), Goal.sort_order, Goal.id)
+        )
+
+        def goal_hit(row):
+            states = {"active": "进行中", "paused": "暂停", "done": "已达成", "archived": "已归档"}
+            hit = LocalSearchHit(
+                id=row.id, title=row.title, detail=states.get(row.status, ""), day=row.end_date
+            )
+            return annotate(
+                hit,
+                *(("关键结果", k.title) for k in row.key_results),
+                *(("关联", k.link) for k in row.key_results),
+                ("备注", row.notes),
+            )
+
+        group("goal", stmt, goal_hit)
+
+    if request.scope in ("all", "ledger"):
+        stmt = (
+            select(LedgerEntry)
+            .options(
+                load_only(
+                    LedgerEntry.day,
+                    LedgerEntry.direction,
+                    LedgerEntry.amount_minor,
+                    LedgerEntry.currency,
+                    LedgerEntry.category,
+                    LedgerEntry.payee,
+                    LedgerEntry.account,
+                    LedgerEntry.notes,
+                )
+            )
+            .where(LedgerEntry.deleted_at.is_(None), matches_entry(term))
+            .order_by(LedgerEntry.day.desc(), LedgerEntry.id.desc())
+        )
+
+        def entry_hit(row):
+            sign = "+" if row.direction == "income" else "−"
+            amount = money(row.amount_minor, row.currency)
+            title = " · ".join(filter(None, (row.category, row.payee, f"#{row.id}")))
+            hit = LocalSearchHit(
+                id=row.id, title=title, day=row.day, detail=f"{sign}{amount} {row.currency}"
+            )
+            return annotate(hit, ("账户", row.account), ("备注", row.notes))
+
+        group("ledger", stmt, entry_hit)
+
+    if request.scope in ("all", "bill"):
+        # 只匹配账单当前设置，已付或跳过的历史不重复列出。
+        title, payee, category, account, notes = (
+            func.json_extract(Bill.spec_json, "$." + field)
+            for field in ("title", "payee", "category", "account", "notes")
+        )
+        stmt = (
+            select(
+                Bill.id, Bill.enabled, BillOccurrence.due, title, payee, category, account, notes
+            )
+            .outerjoin(
+                BillOccurrence,
+                and_(BillOccurrence.bill_id == Bill.id, BillOccurrence.status == "pending"),
+            )
+            .where(or_(*(contains(field) for field in (title, payee, category, account, notes))))
+            .order_by(
+                rank(title),
+                BillOccurrence.due.is_(None),
+                Bill.enabled.desc(),
+                BillOccurrence.due,
+                Bill.id.desc(),
+            )
+        )
+
+        def bill_hit(bill_id, enabled, due, title, payee, category, account, notes):
+            detail = "已暂停" if not enabled else "已结束" if not due else "待付"
+            hit = LocalSearchHit(id=bill_id, title=title, day=due, detail=detail)
+            return annotate(
+                hit, ("收款方", payee), ("分类", category), ("账户", account), ("备注", notes)
+            )
+
+        group("bill", stmt, bill_hit)
     return groups

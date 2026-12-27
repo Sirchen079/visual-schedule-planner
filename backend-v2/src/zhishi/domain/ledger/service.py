@@ -21,6 +21,7 @@ from zhishi.domain.ledger.schemas import (
     LedgerSummary,
 )
 from zhishi.domain.models import LedgerEntry, LibraryFile
+from zhishi.infra.search_text import contains_text
 
 
 class LedgerConflict(ValueError):
@@ -116,6 +117,21 @@ def restore_entry(db: Session, entry_id: int, version: int) -> LedgerEntry:
     return _mutate(db, entry_id, version, {"deleted_at": None}, deleted=True)
 
 
+def matches_entry(query: str):
+    """账本、导出与本机搜索共用同一编号、金额和文本匹配规则。"""
+    if re.fullmatch(r"#[1-9][0-9]{0,17}", query):
+        return LedgerEntry.id == int(query[1:])
+    term = query.lower()
+    matches = [contains_text(column, term) for column in (
+        LedgerEntry.category, LedgerEntry.payee, LedgerEntry.notes, LedgerEntry.account)]
+    if re.fullmatch(r"(?:[0-9]{1,9}(?:\.[0-9]{0,2})?|\.[0-9]{1,2})", query):
+        amount = Decimal(query)
+        matches.append((LedgerEntry.currency != "JPY") & (LedgerEntry.amount_minor == int(amount * 100)))
+        if amount == int(amount):
+            matches.append((LedgerEntry.currency == "JPY") & (LedgerEntry.amount_minor == int(amount)))
+    return or_(*matches)
+
+
 def _filters(start: date | None, end: date | None, currency: str | None,
              account: str | None, deleted: bool = False, direction: str | None = None,
              query: str = "", category: str | None = None):
@@ -135,17 +151,7 @@ def _filters(start: date | None, end: date | None, currency: str | None,
     if category:
         clauses.append(LedgerEntry.category == category)
     if query:
-        if re.fullmatch(r"#[1-9][0-9]{0,17}", query):
-            clauses.append(LedgerEntry.id == int(query[1:]))
-        else:
-            matches = [column.contains(query, autoescape=True) for column in (
-                LedgerEntry.category, LedgerEntry.payee, LedgerEntry.notes, LedgerEntry.account)]
-            if re.fullmatch(r"(?:[0-9]{1,9}(?:\.[0-9]{0,2})?|\.[0-9]{1,2})", query):
-                amount = Decimal(query)
-                matches.append((LedgerEntry.currency != "JPY") & (LedgerEntry.amount_minor == int(amount * 100)))
-                if amount == int(amount):
-                    matches.append((LedgerEntry.currency == "JPY") & (LedgerEntry.amount_minor == int(amount)))
-            clauses.append(or_(*matches))
+        clauses.append(matches_entry(query))
     return clauses
 
 

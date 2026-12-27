@@ -226,8 +226,8 @@ button:focus-visible { outline: 2px solid var(--amber); outline-offset: 1px; }
 .exit, kbd, time { font: 11.5px/1.5 var(--mono); }
 .exit, kbd { color: var(--ink-3); }
 .exit { padding: 3px 8px; border: 1px solid var(--line-2); }
-.scopes { flex: none; gap: 4px; padding: 0 14px 12px; overflow-x: auto; border-bottom: 1px solid var(--line); }
-.scopes button { flex: none; min-height: 30px; padding: 4px 12px; font-size: 13px; color: var(--ink-2); }
+.scopes { flex: none; flex-wrap: wrap; gap: 4px; padding: 0 14px 12px; border-bottom: 1px solid var(--line); }
+.scopes button { flex: 1 0 44px; min-height: 32px; padding: 4px 6px; font-size: 13px; color: var(--ink-2); }
 .scopes button:hover, .clear:hover, .exit:hover, .more:hover { background: var(--ink-wash); }
 .scopes button[aria-pressed="true"] { color: var(--amber-soft); font-weight: 600; background: var(--amber-wash-strong); }
 .scroll { min-height: 0; padding: 0 10px 10px; overflow: auto; overscroll-behavior: contain; scroll-padding-block: 8px; }
@@ -255,8 +255,9 @@ footer button:hover, .message button:hover { color: var(--amber-soft); text-deco
 .keys kbd + kbd { margin-left: 6px; }
 @media (max-width: 550px) {
   .keys { display: none; }
-  .scopes button { padding-inline: 8px; }
+  .scopes { display: grid; grid-template-columns: repeat(6, minmax(0,1fr)); }
+  .scopes button { padding-inline: 2px; }
   .option { gap: 8px; }
-  .meta { max-width: 88px; }
+  .meta { max-width: 100px; overflow-wrap: anywhere; text-align: right; }
 }
 </style>

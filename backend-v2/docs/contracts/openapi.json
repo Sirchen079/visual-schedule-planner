@@ -18421,7 +18421,11 @@
               "journal",
               "file",
               "project",
-              "chat"
+              "chat",
+              "habit",
+              "goal",
+              "ledger",
+              "bill"
             ],
             "title": "Kind"
           },
@@ -18488,7 +18492,11 @@
                   "journal",
                   "file",
                   "project",
-                  "chat"
+                  "chat",
+                  "habit",
+                  "goal",
+                  "ledger",
+                  "bill"
                 ]
               },
               {

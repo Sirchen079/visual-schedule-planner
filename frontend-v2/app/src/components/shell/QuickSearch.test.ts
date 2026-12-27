@@ -158,12 +158,16 @@ describe('全局搜索', () => {
     expect(document.querySelector('dialog[open]')?.textContent).toContain('Ctrl+K')
   })
 
-  it('六类深链只使用记录 ID 和日期', () => {
+  it('十类深链只使用记录 ID 和日期', () => {
     expect(hitTarget('task', item)).toBe('/board?task=61')
     expect(hitTarget('event', item)).toBe('/calendar?date=2025-08-05&event=61')
     expect(hitTarget('journal', item)).toBe('/journal?date=2025-08-05')
     expect(hitTarget('project', item)).toBe('/research?project=61')
     expect(hitTarget('file', item)).toBe('/library?item=61')
     expect(hitTarget('chat', item)).toBe('/chat?conversation=61')
+    expect(hitTarget('habit', item)).toBe('/habits?habit=61')
+    expect(hitTarget('goal', item)).toBe('/goals?goal=61')
+    expect(hitTarget('ledger', item)).toBe('/ledger?entry=61')
+    expect(hitTarget('bill', item)).toBe('/ledger?bill=61')
   })
 })

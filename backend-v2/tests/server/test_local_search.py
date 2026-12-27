@@ -107,6 +107,10 @@ def test_only_matching_sources_and_one_result_per_task(app):
         "journal": 1,
         "project": 1,
         "chat": 1,
+        "habit": 0,
+        "goal": 0,
+        "ledger": 0,
+        "bill": 0,
     }
     tasks = groups["task"]["items"]
     assert tasks[-1]["detail"] == "已完成"
@@ -207,3 +211,99 @@ def test_index_results_load_steps_and_tags_in_batches_and_omit_long_columns(db):
         assert "extracted_text" not in statements and "meta_json" not in statements
     finally:
         event.remove(engine, "before_cursor_execute", count)
+
+
+def test_search_habits_goals_and_archived_key_results_once_per_goal(app):
+    def post(path, **args):
+        r = app.post("/api/" + path, json=args)
+        r.raise_for_status()
+        return r.json()["id"]
+
+    h = post("habits", name="习惯一", notes="听 ÉCOLE%_ 课程", target_count=3, period="weekly")
+    deleted = post("habits", name="École%_")
+    first = post("goals", title="学期成果", notes="École%_")
+    old = post("goals", title="上学期")
+    gone = post("goals", title="已删除的 ÉCOLE%_")
+    for _ in range(2):
+        post(f"goals/{old}/key-results", title="École%_ 的作业")
+    post(f"goals/{first}/key-results", title="听力", kind="habit_checkins", habit_id=h)
+    app.patch(f"/api/goals/{old}", json={"status": "archived"}).raise_for_status()
+    app.delete(f"/api/habits/{deleted}").raise_for_status()
+    app.delete(f"/api/goals/{gone}").raise_for_status()
+    groups = search(app, "école%_")
+    assert groups["habit"]["total"] == 1
+    found = groups["habit"]["items"][0]
+    assert found["id"] == h and found["field"] == "备注" and "每周 3 次" in found["detail"]
+    goals = groups["goal"]
+    assert goals["total"] == 2 and [g["id"] for g in goals["items"]] == [first, old]
+    assert goals["items"][-1]["detail"] == "已归档"
+    assert goals["items"][-1]["field"] == "关键结果"
+    assert search(app, "习惯一", "goal")["goal"]["items"][0]["field"] == "关联"
+
+
+def test_ledger_search_matches_report_and_omits_evidence(app):
+    ids = []
+    for currency, amount in (("JPY", "28"), ("USD", "28.50"), ("CNY", "28.00"), ("CNY", "280")):
+        response = app.post(
+            "/api/ledger",
+            json={
+                "day": "2025-06-07",
+                "direction": "expense",
+                "amount": amount,
+                "currency": currency,
+                "payee": "ÉCOLE",
+                "notes": "打印费 100%_a",
+                "account": "校园卡",
+                "category": "资料",
+            },
+        )
+        response.raise_for_status()
+        ids.append(response.json()["id"])
+    app.delete(f"/api/ledger/{ids[3]}?version=1").raise_for_status()
+    for term, expected in (
+        ("école", 3),
+        ("打印费", 3),
+        ("100%_a", 3),
+        ("校园卡", 3),
+        ("28", 2),
+        ("28.5", 1),
+        ("280", 0),
+        (f"#{ids[1]}", 1),
+    ):
+        group = search(app, term, "ledger")["ledger"]
+        report = app.post("/api/ledger/report", json={"query": term}).json()["entries"]
+        assert group["total"] == report["total"] == expected
+        assert [i["id"] for i in group["items"]] == [i["id"] for i in report["items"]]
+    one = search(app, "28.50", "ledger")["ledger"]["items"][0]
+    assert one["detail"] == "−28.50 USD" and one["day"] == "2025-06-07"
+    assert "打印费" not in str(one) and "校园卡" not in str(one)
+    assert "打印费" in search(app, "100%_", "ledger")["ledger"]["items"][0]["excerpt"]
+
+
+def test_bill_hits_use_pending_due_and_do_not_repeat_the_history(app):
+    created = app.post(
+        "/api/bills",
+        json={
+            "title": "设备续订",
+            "first_due": "2026-12-31",
+            "request_key": "单次请求标识",
+            "payee": "École",
+            "notes": "课题组打印",
+            "account": "转账",
+            "cycle": "monthly",
+        },
+    )
+    created.raise_for_status()
+    row = created.json()
+    p = row["pending"]
+    app.post(
+        f"/api/bills/occurrences/{p['id']}/skip",
+        json={"version": p["version"], "reason": "单次备注"},
+    ).raise_for_status()
+    for term, field in (("设备", "标题"), ("école", "收款方"), ("打印", "备注"), ("转账", "账户")):
+        group = search(app, term, "bill")["bill"]
+        assert group["total"] == 1
+        result = group["items"][0]
+        assert result["id"] == row["id"] and result["field"] == field
+        assert result["day"] == "2027-01-31" and result["detail"] == "待付"
+    assert search(app, "单次", "bill")["bill"]["total"] == 0
