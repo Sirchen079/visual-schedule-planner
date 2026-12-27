@@ -6,6 +6,8 @@ import { listTrashTasks, purgeTask, type Task } from '../api/tasks'
 import type { LibraryFile } from '../api/files'
 import { listDeletedHabits, restoreHabit } from '../api/habits'
 import { listDeletedGoals, restoreGoal } from '../api/goals'
+import { listDeletedJournals, purgeJournal, type JournalEntry } from '../api/journal'
+import JournalRecovery from '../components/domain/JournalRecovery.vue'
 import { humanSize, useLibraryStore } from '../stores/library'
 import { useHabitsStore } from '../stores/habits'
 import { GOAL_STATUS_LABELS, useGoalsStore } from '../stores/goals'
@@ -19,7 +21,7 @@ const habits = useHabitsStore()
 const goals = useGoalsStore()
 const run = useRunStore()
 
-const labels = { task: '任务', file: '资料', habit: '习惯', goal: '目标' }
+const labels = { task: '任务', file: '资料', habit: '习惯', goal: '目标', journal: '日记' }
 type Kind = keyof typeof labels
 type Row = { id: number; name: string; meta: string; target: string; file?: LibraryFile }
 type Panel = { kind: Kind; rows: Row[]; loading: boolean; error: string }
@@ -47,6 +49,10 @@ const readers: Record<Kind, () => Promise<Row[]>> = {
     id: g.id, name: g.title, target: '/goals?goal=' + g.id,
     meta: GOAL_STATUS_LABELS[g.status] + ' · ' + g.key_results.length + ' 项关键结果',
   })),
+  journal: async () => (await listDeletedJournals()).map(j => ({
+    id: j.id, name: j.date, target: '/journal?date=' + j.date,
+    meta: j.deleted_at.slice(0,16).replace('T', ' ') + ' 删除 · ' + j.length + ' 字' + (j.occupied ? ' · 原日期已有日记' : ''),
+  })),
 }
 const panels = reactive<Panel[]>((Object.keys(labels) as Kind[]).map(kind => ({
   kind, rows: [], loading: true, error: '',
@@ -54,6 +60,9 @@ const panels = reactive<Panel[]>((Object.keys(labels) as Kind[]).map(kind => ({
 const selected = ref<Kind | 'all'>('all')
 const { id: located } = useLocatedRecord('habit', () => panels.find(p => p.kind === 'habit')!.rows,
   () => { selected.value = 'habit' })
+const journalPanel = panels.find(p => p.kind === 'journal')!
+const { id: journalId } = useLocatedRecord('journal', () => journalPanel.rows, () => { selected.value = 'journal' })
+const preview = ref<Row>()
 const shown = computed(() => panels.filter(p => selected.value === 'all'
   ? p.rows.length || p.loading || p.error : selected.value === p.kind))
 const total = computed(() => panels.reduce((n, p) => n + p.rows.length, 0))
@@ -82,9 +91,20 @@ function clear() {
 function remove(panel: Panel, row: Row) {
   panel.rows = panel.rows.filter(item => item.id !== row.id)
 }
+function journalRestored(entry: JournalEntry) {
+  remove(journalPanel, preview.value!)
+  preview.value = undefined
+  feedback.value = '已恢复日记 · ' + entry.date
+  restored.value = '/journal?date=' + entry.date
+  void load(journalPanel)
+}
 async function restore(panel: Panel, row: Row) {
-  restoring.value = row
   clear()
+  if (panel.kind === 'journal') {
+    preview.value = row
+    return
+  }
+  restoring.value = row
   try {
     switch (panel.kind) {
       case 'task':
@@ -119,6 +139,7 @@ async function purge() {
   purgeError.value = ''
   try {
     if (panel.kind === 'task') await purgeTask(row.id)
+    else if (panel.kind === 'journal') await purgeJournal(row.id)
     else if (panel.kind === 'file' && !await library.purge(row.id)) {
       purgeError.value = library.actionError || '资料删除失败'
       return
@@ -155,7 +176,7 @@ watch(() => run.phase, (phase, prev) => {
       <span :title="feedback">{{ feedback }}</span>
       <RouterLink v-if="restored" :to="restored">查看原记录</RouterLink>
     </div>
-    <DomainState v-if="!shown.length" empty empty-title="回收站是空的">已删除的任务、资料、习惯和目标会显示在这里。</DomainState>
+    <DomainState v-if="!shown.length" empty empty-title="回收站是空的">已删除的任务、资料、习惯、目标和日记会显示在这里。</DomainState>
     <div v-else class="panels">
       <section v-for="panel in shown" :key="panel.kind" class="panel" :data-kind="panel.kind">
         <header class="p-head">
@@ -168,21 +189,24 @@ watch(() => run.phase, (phase, prev) => {
         <ul v-if="!panel.loading && !panel.error && panel.rows.length" class="items">
           <li v-for="row in panel.rows" :key="row.id" class="item" tabindex="-1"
             :data-habit-id="panel.kind === 'habit' ? row.id : undefined"
-            :class="{ located: panel.kind === 'habit' && located === row.id }">
+            :data-journal-id="panel.kind === 'journal' ? row.id : undefined"
+            :class="{ located: panel.kind === 'habit' && located === row.id || panel.kind === 'journal' && journalId === row.id }">
             <div class="it-main">
               <span class="it-name" :title="row.name">{{ row.name }}</span>
               <span class="it-meta">{{ row.meta }}</span>
             </div>
-            <button class="act" :disabled="!!restoring" @click="restore(panel, row)">{{ restoring === row ? '恢复中…' : '恢复' }}</button>
-            <button v-if="panel.kind === 'task' || panel.kind === 'file'" class="act danger" :disabled="!!restoring"
+            <button class="act" :disabled="!!restoring" @click="restore(panel, row)">{{ panel.kind === 'journal' ? '预览并恢复' : restoring === row ? '恢复中…' : '恢复' }}</button>
+            <button v-if="['task', 'file', 'journal'].includes(panel.kind)" class="act danger" :disabled="!!restoring"
               @click="confirmPurge(panel, row)">彻底删除</button>
           </li>
         </ul>
       </section>
     </div>
+    <JournalRecovery v-if="preview" :id="preview.id" @restored="journalRestored" @close="preview = undefined" />
     <DetailDialog v-if="deleting" open label="彻底删除" @close="!purging && (deleting = undefined)">
       <h2>彻底删除「{{ deleting.row.name }}」？</h2>
       <p v-if="deleting.panel.kind === 'task'">这条任务、子任务和所有排期都将永久删除，无法恢复。</p>
+      <p v-else-if="deleting.panel.kind === 'journal'">{{ deleting.row.meta }}。将永久删除这一版日记，保留其他版本和草稿。删除后无法恢复。</p>
       <p v-else-if="deleting.row.file?.resource_type === 'link'">将永久删除这条链接记录，无法恢复。</p>
       <p v-else>将永久删除资料库中的文件及其解析副本，无法恢复。</p>
       <p v-if="purgeError" class="p-error" role="alert">{{ purgeError }}</p>

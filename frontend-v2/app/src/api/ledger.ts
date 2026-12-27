@@ -1,5 +1,6 @@
 import type { components } from './contracts/rest'
 import { http, request } from './http'
+import { downloadFile } from './download'
 
 type Schemas = components['schemas']
 export type LedgerEntry = Schemas['EntryRead']
@@ -13,17 +14,8 @@ export type LedgerReport = Schemas['LedgerReport']
 export const ledgerReport = (filters: LedgerFilter, offset = 0, signal?: AbortSignal) =>
   request<LedgerReport>('/api/ledger/report', { method: 'POST', body: filters, query: { offset }, signal })
 
-export async function exportLedger(filters: LedgerFilter, filename: string) {
-  const response = await fetch('/api/ledger/export', {
-    method: 'POST', body: JSON.stringify(filters), headers: { 'Content-Type': 'application/json' },
-  })
-  if (!response.ok) throw new Error(`账本导出失败（${response.status}），请重试。`)
-  const link = document.createElement('a')
-  link.href = URL.createObjectURL(await response.blob())
-  link.download = filename
-  link.click()
-  setTimeout(() => URL.revokeObjectURL(link.href), 1000)
-}
+export const exportLedger = (filters: LedgerFilter, filename: string) =>
+  downloadFile('/api/ledger/export', filters, filename, '账本')
 
 export const currencies: LedgerCurrency[] = ['CNY', 'USD', 'EUR', 'GBP', 'HKD', 'JPY']
 export function monthRange(month: string): { start: string; end: string } {

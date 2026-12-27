@@ -343,7 +343,7 @@ def delete_subtask(db: Session, task_id: int, subtask_id: int) -> str:
 
 
 def empty_trash(db: Session) -> str:
-    """清空回收站（不可恢复，需确认且不可设为始终允许）。"""
+    """彻底删除回收站中的任务和资料（不涉及账目、目标、习惯、日记）。不可恢复，需确认且不可设为始终允许。"""
     from zhishi.domain.tasks import service as ts
     from zhishi.domain.library import service as ls
     targets = [('task', task.id) for task in ts.list_trash(db)] + [('file', item.id) for item in ls.list_trash(db)]
@@ -357,7 +357,7 @@ def empty_trash(db: Session) -> str:
             failed.append({'kind':kind, 'id':item_id, 'error':'仍被其他记录引用或存储暂时不可用，未删除此项'})
     return _json({'ok':not failed, 'purged':len(purged), 'deleted_items':purged,
                   'failed_items':failed, 'write_status':'partial' if failed and purged else 'not_applied' if failed else 'committed',
-                  'next_step':'失败项仍保留；先检查引用和存储状态，不重复清理已成功项。' if failed else '回收站清理完成。'})
+                  'next_step':'失败项仍保留；先检查引用和存储状态，不重复清理已成功项。' if failed else '回收站中的任务和资料已清理。'})
 
 
 def bulk_delete_tasks(db: Session, task_ids: IdBatch,

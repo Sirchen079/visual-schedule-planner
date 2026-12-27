@@ -224,6 +224,19 @@ class JournalEntry(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, onupdate=datetime.now)
 
 
+class DeletedJournal(Base):
+    """按删除版本保存，原日期可继续写日记，回收站可保留同一天的多份旧文。"""
+    __tablename__ = "deleted_journals"
+    __table_args__ = {"sqlite_autoincrement": True}
+    id: Mapped[int] = mapped_column(primary_key=True)
+    date: Mapped[date] = mapped_column(Date)
+    content: Mapped[str] = mapped_column(Text)
+    mood: Mapped[str | None] = mapped_column(String(20))
+    created_at: Mapped[datetime] = mapped_column(DateTime)
+    updated_at: Mapped[datetime] = mapped_column(DateTime)
+    deleted_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+
+
 class JournalDraft(Base):
     """编辑器的本地草稿，独立于日记查询、统计和助手工具。"""
     __tablename__ = "journal_drafts"

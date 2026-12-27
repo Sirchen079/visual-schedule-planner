@@ -16,13 +16,16 @@ const saved = {
   created_at: '2026-09-11T10:30:00', updated_at: '2026-09-11T10:30:00',
 }
 const later = { ...saved, content: '另一端保存的版本', updated_at: '2026-09-11T11:00:00' }
+const moved = { id: 33, date: day, length: 2, deleted_at: '2026-09-11T13:45:00', occupied: false }
 let app: App | undefined
 let pinia: ReturnType<typeof createPinia>
 let store: ReturnType<typeof useJournalStore>
 function textarea() { return document.querySelector<HTMLTextAreaElement>('.ed-text')! }
 async function mount(path = '/journal') {
   app = createApp(JournalView)
-  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/journal', component: JournalView }] })
+  const router = createRouter({ history: createMemoryHistory(), routes: [
+    { path: '/journal', component: JournalView }, { path: '/trash', component: JournalView },
+  ] })
   await router.push(path)
   app.use(router)
   app.use(pinia)
@@ -46,6 +49,10 @@ beforeEach(() => {
   store = useJournalStore()
   store.activeDay = day
   document.body.innerHTML = '<div id="head-actions"></div><div id="root"></div>'
+  Object.assign(HTMLDialogElement.prototype, {
+    showModal(this: HTMLDialogElement) { this.open = true },
+    close(this: HTMLDialogElement) { this.open = false },
+  })
   vi.spyOn(api, 'listJournal').mockResolvedValue([saved])
   vi.spyOn(api, 'getJournalDay').mockImplementation(async d => d === day ? saved : null)
   vi.spyOn(api, 'listJournalDrafts').mockResolvedValue([])
@@ -113,7 +120,7 @@ describe('日记编辑', () => {
   })
 
   it('删除要再次确认，失败后停在原日期', async () => {
-    const remove = vi.spyOn(api, 'deleteJournalDay').mockRejectedValue(new Error('磁盘忙'))
+    const remove = vi.spyOn(api, 'moveJournalDay').mockRejectedValue(new Error('磁盘忙'))
     await mount()
     await click('.drop')
     expect(document.querySelector('.choice')?.textContent).toContain(day)
@@ -126,6 +133,43 @@ describe('日记编辑', () => {
     expect(store.activeDay).toBe(day)
     expect(textarea().value).toBe('原文')
     expect(remove).toHaveBeenCalledWith(day, saved.updated_at)
+  })
+
+  it('移入回收站后可立即撤销，期间新写的草稿和恢复的版本分别保留', async () => {
+    vi.spyOn(api, 'moveJournalDay').mockResolvedValue(moved)
+    const restore = vi.spyOn(api, 'restoreJournal').mockResolvedValue(saved)
+    await mount()
+    await click('.drop')
+    expect(document.querySelector('.choice')?.textContent).toContain('移入回收站')
+    await click('.choice .drop')
+    await vi.waitFor(() => expect(document.querySelector('.moved a')?.getAttribute('href')).toContain('/trash?journal=33'))
+    await input('删除后重新起草')
+    await click('.moved button')
+    await vi.waitFor(() => expect(store.activeEntry?.content).toBe(saved.content))
+    expect(restore).toHaveBeenCalledWith(33, undefined)
+    expect(store.changedElsewhere).toBe(true)
+    expect(textarea().value).toBe('删除后重新起草')
+    await vi.waitFor(() => expect(document.querySelector('.moved')).toBeNull())
+  })
+
+  it('导出沿用搜索词，选择月份会复核实际篇数，没有匹配时禁止下载空文件', async () => {
+    vi.spyOn(search, 'searchLocal').mockResolvedValue([])
+    store.historyQuery = ' 议程 '
+    const summary = vi.spyOn(api, 'journalRange')
+      .mockResolvedValueOnce({ count: 0, first: null, last: null })
+      .mockResolvedValue({ count: 2, first: day, last: nextDay })
+    const download = vi.spyOn(api, 'exportJournal').mockResolvedValue()
+    await mount()
+    await click('.export-btn')
+    await vi.waitFor(() => expect(document.querySelector('dialog')?.textContent).toContain('没有符合条件'))
+    expect(document.querySelector<HTMLButtonElement>('dialog .submit')?.disabled).toBe(true)
+    await click('dialog .shortcuts button:nth-child(2)')
+    await vi.waitFor(() => expect(document.querySelector('dialog .count')?.textContent).toContain('2 篇'))
+    const filters = { start: '2026-09-01', end: '2026-09-30', query: '议程' }
+    expect(summary).toHaveBeenLastCalledWith(filters, expect.anything())
+    await click('dialog .submit')
+    await vi.waitFor(() => expect(download).toHaveBeenCalledWith(filters, '知时日记-' + day + '至' + nextDay + '.md'))
+    expect(document.querySelector('dialog')).toBeNull()
   })
 
   it('保存时继续写入的新文字仍属于同一天，晚到的响应不覆盖另一天', async () => {
@@ -189,6 +233,31 @@ describe('搜索全部日记和草稿', () => {
     filter().value = q
     filter().dispatchEvent(new Event('input'))
   }
+
+  it('直接打开旧日期时目录跟随，翻页失败重试仍以首批末日为界，并保留原文', async () => {
+    const recent = Array.from({ length: 31 }, (_, index) => ({
+      ...saved, date: '2026-08-' + String(31 - index).padStart(2, '0'),
+    }))
+    const full = { ...saved, date: old, content: '长记录'.repeat(90) }
+    const list = vi.mocked(api.listJournal)
+      .mockResolvedValueOnce(recent)
+      .mockRejectedValueOnce(new Error('读取失败'))
+      .mockResolvedValueOnce([recent[30], { ...full, content: '长记录' }])
+    vi.mocked(api.getJournalDay).mockResolvedValue(full)
+    await mount('/journal?date=' + old)
+    const selected = () => document.querySelector('.jv-item[aria-current="date"]')
+    expect(selected()?.textContent).toContain(old)
+    expect(rows()).toHaveLength(31)
+    await click('.more')
+    await vi.waitFor(() => expect(document.querySelector('.retry')).toBeTruthy())
+    expect(rows()).toHaveLength(31)
+    await click('.retry')
+    await vi.waitFor(() => expect(rows()).toHaveLength(32))
+    expect(list.mock.calls).toEqual([[31, undefined], [31, '2026-08-02'], [31, '2026-08-02']])
+    expect(selected()?.textContent).toContain(old)
+    expect(textarea().value).toBe(full.content)
+    expect(document.querySelector('.more')).toBeNull()
+  })
 
   it('从未加载的日期打开正文，只在点击定位时选中原文，重进日记本保留筛选', async () => {
     const long = '前文。'.repeat(75) + '开题答辩安排在周五'
@@ -290,7 +359,7 @@ describe('搜索全部日记和草稿', () => {
       .mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
       .mockResolvedValueOnce(result([{ id: 2, title: day, day, excerpt: '原文' }]))
       .mockResolvedValueOnce(result([]))
-    vi.spyOn(api, 'deleteJournalDay').mockResolvedValue()
+    vi.spyOn(api, 'moveJournalDay').mockResolvedValue(moved)
     await mount()
     typeQuery('前一次')
     await vi.waitFor(() => expect(find).toHaveBeenCalledTimes(1))

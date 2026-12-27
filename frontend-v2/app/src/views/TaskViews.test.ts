@@ -16,6 +16,7 @@ import * as taskApi from '../api/tasks'
 import * as files from '../api/files'
 import * as habits from '../api/habits'
 import * as goals from '../api/goals'
+import * as journal from '../api/journal'
 import * as schedule from '../api/schedule'
 import { useTasksStore } from '../stores/tasks'
 import { useSettingsStore } from '../stores/settings'
@@ -43,7 +44,7 @@ let pinia: ReturnType<typeof createPinia>
 async function mount(view: Component, path = '/') {
   const router = createRouter({ history: createMemoryHistory(), routes: [
     { path: '/', component: view }, { path: '/library', component: view },
-    ...['/habits', '/goals', '/board', '/ledger'].map(path => ({ path, component: view })),
+    ...['/habits', '/goals', '/board', '/ledger', '/journal', '/trash'].map(path => ({ path, component: view })),
   ] })
   await router.push(path)
   await router.isReady()
@@ -83,6 +84,7 @@ beforeEach(() => {
   vi.spyOn(taskApi, 'purgeTask').mockResolvedValue()
   vi.spyOn(habits, 'listDeletedHabits').mockResolvedValue([])
   vi.spyOn(goals, 'listDeletedGoals').mockResolvedValue([])
+  vi.spyOn(journal, 'listDeletedJournals').mockResolvedValue([])
   vi.spyOn(files, 'listTrashFiles').mockResolvedValue([file])
   vi.spyOn(files, 'purgeFile').mockResolvedValue()
   vi.spyOn(files, 'restoreFile').mockResolvedValue(file)
@@ -272,6 +274,35 @@ describe('看板和时间轴', () => {
 })
 
 describe('回收站', () => {
+  it('只在点开时预览已删除日记，另选日期恢复，自动打开的分类只聚焦对应记录', async () => {
+    const row = { id: 7, date: today, length: 2, occupied: true, deleted_at: today + 'T16:12:00' }
+    vi.mocked(journal.listDeletedJournals).mockResolvedValueOnce([row])
+    const preview = vi.spyOn(journal, 'previewJournal').mockResolvedValue({
+      ...row, content: '私密原文', mood: 'happy', suggestion: '2026-12-29',
+    })
+    const api = vi.spyOn(journal, 'restoreJournal').mockResolvedValue({
+      id: 85, date: '2026-12-29', content: '私密原文', mood: 'happy', created_at: today, updated_at: today,
+    })
+    await mount(TrashView, '/trash?journal=7')
+    await vi.waitFor(() => expect(field('.item.located')).toBeTruthy())
+    expect(preview).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(field('[data-journal-id="7"]'))
+    expect(document.body.textContent).not.toContain('私密原文')
+    await click('预览并恢复')
+    await vi.waitFor(() => expect(field('dialog')?.textContent).toContain('私密原文'))
+    expect(field<HTMLButtonElement>('.submit').disabled).toBe(true)
+    const date = field<HTMLInputElement>('#restore-day')
+    expect(date.value).toBe('')
+    await click('使用最近空白日 · 2026-12-29')
+    expect(date.value).toBe('2026-12-29')
+    expect(api).not.toHaveBeenCalled()
+    await click('恢复日记')
+    await vi.waitFor(() => expect(field('.feedback a')?.getAttribute('href')).toContain('/journal?date=2026-12-29'))
+    expect(api).toHaveBeenCalledWith(7, '2026-12-29')
+    expect(document.querySelector('.item')).toBeNull()
+    expect(document.body.textContent).not.toContain('私密原文')
+  })
+
   it('按分类恢复并提供原记录入口，同编号的其他分类不变', async () => {
     const habit = { id: 7, name: '阅读', target_count: 4, period: 'weekly', notes: '', color: '' }
     const goal = { id: 7, title: '读完四本书', status: 'archived', notes: '', key_results: [] }

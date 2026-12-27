@@ -2,9 +2,9 @@ import { computed, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { HttpError } from '../api/http'
 import { useLocalSearch } from '../composables/useLocalSearch'
-import type { JournalDraft, JournalEntry } from '../api/journal'
+import type { JournalDraft, JournalEntry, JournalPreview, JournalTrashItem } from '../api/journal'
 import {
-  deleteJournalDay, getJournalDay, listJournal, listJournalDrafts, upsertJournalDay, writeJournalDraft,
+  moveJournalDay, restoreJournal, getJournalDay, listJournal, listJournalDrafts, upsertJournalDay, writeJournalDraft,
 } from '../api/journal'
 import { toIsoDate } from '../utils/date'
 
@@ -22,7 +22,7 @@ export function moodLabel(mood: string | null | undefined): string {
 }
 
 export const useJournalStore = defineStore('journal', () => {
-  const entries = ref<JournalEntry[] | null>(null)
+  const entries = ref<JournalPreview[] | null>(null)
   // 只在这次打开应用期间保留筛选，不写入地址、偏好或日记内容。
   const historyQuery = ref('')
   const historyScroll = ref(0)
@@ -47,22 +47,34 @@ export const useJournalStore = defineStore('journal', () => {
   const draftStatus = ref<Record<string, 'pending' | 'failed'>>({})
   const hasMore = ref(false)
   let listLimit = 30
+  let before: string | undefined
+  let retryMore = false
   let listRequest = 0
   let dayRequest = 0
   let draftsLoaded: Promise<void> | undefined
 
-  async function load(more = false) {
-    if (more) listLimit += 30
+  async function load(more = retryMore) {
+    const limit = more ? 30 : listLimit
     const request = ++listRequest
     loading.value = true
     error.value = null
     try {
-      const rows = await listJournal(listLimit + 1)
+      const rows = await listJournal(limit + 1, more ? before : undefined)
       if (request !== listRequest) return
-      hasMore.value = rows.length > listLimit
-      entries.value = rows.slice(0, listLimit)
+      const page = rows.slice(0, limit)
+      hasMore.value = rows.length > limit
+      // 游标只跟随服务器返回的页。补写或恢复一篇旧日记时，中间的记录仍可正常加载。
+      before = page[page.length - 1]?.date
+      const combined = new Map((more ? entries.value : null)?.map(entry => [entry.date, entry]))
+      for (const entry of page) combined.set(entry.date, entry)
+      entries.value = [...combined.values()].sort((a, b) => b.date.localeCompare(a.date))
+      if (more) listLimit += 30
+      retryMore = false
     } catch (e) {
-      if (request === listRequest) error.value = e instanceof Error ? e.message : '日记本加载失败'
+      if (request === listRequest) {
+        retryMore = more
+        error.value = e instanceof Error ? e.message : '日记本加载失败'
+      }
     } finally {
       if (request === listRequest) loading.value = false
     }
@@ -198,12 +210,13 @@ export const useJournalStore = defineStore('journal', () => {
     return success
   }
 
-  async function remove(day: string): Promise<boolean> {
-    if (saving.value) return false
+  async function remove(day: string): Promise<JournalTrashItem | undefined> {
+    const expected = activeDay.value === day && activeEntry.value?.updated_at
+    if (saving.value || !expected) return
     savingDay.value = day
     actionError.value = null
     try {
-      await deleteJournalDay(day, activeDay.value === day ? activeEntry.value?.updated_at : undefined)
+      const moved = await moveJournalDay(day, expected)
       ++listRequest
       loading.value = false
       entries.value = (entries.value ?? []).filter(e => e.date !== day)
@@ -212,25 +225,41 @@ export const useJournalStore = defineStore('journal', () => {
         loadingDay.value = false
         activeEntry.value = null
       }
-      return true
+      return moved
     } catch (e) {
       if (activeDay.value === day) {
         if (e instanceof HttpError && e.status === 409) await openDay(day)
         actionError.value = e instanceof Error ? e.message : '日记删除失败'
       }
-      return false
     } finally {
       savingDay.value = ''
     }
   }
 
+  async function restore(id: number, target?: string) {
+    const entry = await restoreJournal(id, target)
+    ++listRequest
+    loading.value = false
+    if (entries.value) {
+      entries.value = [entry, ...entries.value.filter(e => e.date !== entry.date)]
+        .sort((a, b) => b.date.localeCompare(a.date))
+    }
+    if (activeDay.value === entry.date) {
+      ++dayRequest
+      loadingDay.value = false
+      activeEntry.value = entry
+      actionError.value = readError.value = null
+    }
+    return entry
+  }
+
   async function refreshAll() {
-    await Promise.all([entries.value && load(), activeDay.value && openDay(activeDay.value, !readError.value && !loadingDay.value)])
+    await Promise.all([entries.value && load(false), activeDay.value && openDay(activeDay.value, !readError.value && !loadingDay.value)])
   }
 
   return {
     entries, historyQuery, historyScroll, historySearch, activeDay, activeEntry, drafts, draft, draftStatus, changedElsewhere, hasMore,
     loading, loadingDay, saving, error, readError, actionError,
-    load, openDay, edit, flushDraft, save, discard, remove, refreshAll,
+    load, openDay, edit, flushDraft, save, discard, remove, restore, refreshAll,
   }
 })

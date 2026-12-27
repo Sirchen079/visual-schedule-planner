@@ -1,27 +1,27 @@
-:is(.habits-view, .goals-view) .form-dialog label {
+:is(.habits-view, .goals-view, .journal-view, .trash-view) .form-dialog label {
   display: flex; flex-direction: column; align-items: stretch; color: var(--ink-2); font-size: 13px; gap: 6px; min-width: 0;
 }
-:is(.habits-view, .goals-view) .form-dialog .in {
+:is(.habits-view, .goals-view, .journal-view, .trash-view) .form-dialog .in {
   font: 13px/1.6 var(--sans); padding: 7px 10px; width: 100%; min-width: 0; color-scheme: inherit;
-  box-shadow: none; border-color: var(--line-2); background: var(--bg-app); resize: vertical;
+  box-shadow: none; border: 1px solid var(--line-2); border-radius: 7px; color: var(--ink); background: var(--bg-app); resize: vertical;
 }
-:is(.habits-view, .goals-view) .form-dialog form {
+:is(.habits-view, .goals-view, .journal-view, .trash-view) .form-dialog form {
   display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16px 12px;
   background: none; border: none; padding: 0; align-items: start;
 }
-:is(.habits-view, .goals-view) .form-dialog .full { grid-column: 1/-1; }
-:is(.habits-view, .goals-view) .form-dialog .hint {
+:is(.habits-view, .goals-view, .journal-view, .trash-view) .form-dialog .full { grid-column: 1/-1; }
+:is(.habits-view, .goals-view, .journal-view, .trash-view) .form-dialog .hint {
   font-size: 12px; line-height: 1.65; color: var(--ink-2); overflow-wrap: anywhere;
 }
-:is(.habits-view, .goals-view) .form-dialog .hint a { color: var(--amber-soft); }
-:is(.habits-view, .goals-view) .form-dialog .dialog-actions button {
+:is(.habits-view, .goals-view, .journal-view, .trash-view) .form-dialog .hint a { color: var(--amber-soft); }
+:is(.habits-view, .goals-view, .journal-view, .trash-view) .form-dialog .dialog-actions button {
   border: 1px solid var(--line-2); padding: 8px 14px; font-size: 13px; border-radius: 7px;
 }
-:is(.habits-view, .goals-view) .form-dialog .dialog-actions button:hover { border-color: var(--line-hover); }
-:is(.habits-view, .goals-view) .form-dialog .dialog-actions .submit { color: var(--btn-new-text); background: var(--btn-new-bg); border-color: transparent; }
-:is(.habits-view, .goals-view) .form-dialog .dialog-actions .submit:hover { background: var(--btn-new-bg-hover); }
-:is(.habits-view, .goals-view) .form-dialog .dialog-actions button:disabled { opacity: .55; cursor: default; }
-:is(.habits-view, .goals-view) :is(button, input, textarea, select):focus-visible {
+:is(.habits-view, .goals-view, .journal-view, .trash-view) .form-dialog .dialog-actions button:hover { border-color: var(--line-hover); }
+:is(.habits-view, .goals-view, .journal-view, .trash-view) .form-dialog .dialog-actions .submit { color: var(--btn-new-text); background: var(--btn-new-bg); border-color: transparent; }
+:is(.habits-view, .goals-view, .journal-view, .trash-view) .form-dialog .dialog-actions .submit:hover { background: var(--btn-new-bg-hover); }
+:is(.habits-view, .goals-view, .journal-view, .trash-view) .form-dialog .dialog-actions button:disabled { opacity: .55; cursor: default; }
+:is(.habits-view, .goals-view, .journal-view, .trash-view) :is(button, input, textarea, select):focus-visible {
   outline: 2px solid var(--amber); outline-offset: 2px;
 }
 :is(.habits-view, .goals-view) .located { border-color: var(--amber); outline: none; box-shadow: var(--shadow-now); }
@@ -35,5 +35,5 @@
 }
 :is(.habits-view, .goals-view) .record-feedback button:hover { background: var(--ink-wash); }
 @media(max-width: 400px) {
-  :is(.habits-view, .goals-view) .form-dialog form { grid-template-columns: 1fr; }
+  :is(.habits-view, .goals-view, .journal-view, .trash-view) .form-dialog form { grid-template-columns: 1fr; }
 }

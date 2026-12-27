@@ -25,7 +25,7 @@ def has_history(db: Session) -> bool:
     # Include soft-deleted records and saved configurations. Built-in skills,
     # default settings and an empty workspace are startup scaffolding.
     domains = (models.Task, models.Event, models.Goal, models.Habit,
-               models.JournalEntry, models.TimeLog, models.LibraryFile,
+               models.JournalEntry, models.DeletedJournal, models.TimeLog, models.LibraryFile,
                models.InboxItem, models.ResearchProject, models.LedgerEntry,
                models.Bill, models.AIMessage, models.AIConfig, models.MCPServer)
     return any(db.scalar(select(model.id).limit(1)) is not None for model in domains)

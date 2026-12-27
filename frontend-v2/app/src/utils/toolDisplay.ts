@@ -62,7 +62,7 @@ const NAMES: Record<string, string> = {
   // 文件 / 其他
   list_files: '查看文件',
   bulk_delete_files: '批量删除文件',
-  empty_trash: '清空回收站',
+  empty_trash: '彻底删除回收站中的任务和资料',
   web_search: '联网搜索',
   web_fetch: '抓取网页',
   // 长期记忆

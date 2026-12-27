@@ -34,6 +34,15 @@ export function useJournalHistory() {
         byDate.set(row.date, { date: row.date, content: row.content, mood: moodLabel(row.mood), source: 'entry' })
       }
     }
+    // 从日期控件、回收站或全局搜索直接跳到页外的日记时，保留选中行。
+    const entry = journal.activeEntry
+    if (entry && entry.date === journal.activeDay &&
+        (!term.value || (search.more && !byDate.has(entry.date) && matches(entry)))) {
+      byDate.set(entry.date, {
+        date: entry.date, content: term.value ? entry.content : entry.content.trimStart().slice(0, 80),
+        mood: moodLabel(entry.mood), source: journal.draft ? 'savedOnly' : 'entry',
+      })
+    }
     for (const draft of Object.values(journal.drafts)) {
       if (!term.value || matches(draft)) {
         byDate.set(draft.date, {
@@ -55,8 +64,13 @@ export function useJournalHistory() {
   watch([scroller, groups], () => {
     if (scroller.value && (!term.value || groups.value.length)) scroller.value.scrollTop = journal.historyScroll
   }, { flush: 'post' })
+  const selectedDate = computed(() => journal.entries && pages.value.find(row => row.date === journal.activeDay)?.date)
+  function revealDay() {
+    scroller.value?.querySelector('[aria-current="date"]')?.scrollIntoView?.({ block: 'nearest' })
+  }
+  watch([scroller, selectedDate], revealDay, { flush: 'post' })
   function rememberScroll() {
     if (scroller.value && (!term.value || groups.value.length)) journal.historyScroll = scroller.value.scrollTop
   }
-  return { term, pages, scroller, rememberScroll, hasMore, busy, error, retry, loadMore, savedOnly }
+  return { term, pages, scroller, rememberScroll, revealDay, hasMore, busy, error, retry, loadMore, savedOnly }
 }

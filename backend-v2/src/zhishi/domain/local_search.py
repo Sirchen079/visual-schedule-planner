@@ -5,9 +5,11 @@ from typing import Literal
 
 from dateutil.rrule import rrulestr
 from pydantic import BaseModel, Field
-from sqlalchemy import String, and_, case, cast, func, or_, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.orm import Session, load_only, selectinload
 
+from zhishi.domain.journal.collection import MOODS
+from zhishi.domain.journal.collection import matches as matches_journal
 from zhishi.domain.ledger.service import matches_entry, money
 from zhishi.domain.models import (
     AIConversation,
@@ -35,7 +37,6 @@ from zhishi.infra.search_text import contains_text, normalized
 Kind = Literal[
     "task", "event", "journal", "file", "project", "chat", "habit", "goal", "ledger", "bill"
 ]
-MOODS = {"calm": "平静", "focused": "专注", "happy": "愉快", "tired": "疲惫", "anxious": "焦虑"}
 STATUS = {"todo": "待办", "doing": "进行中", "done": "已完成"}
 
 
@@ -182,18 +183,7 @@ def search(db: Session, request: SearchRequest) -> list[SearchGroup]:
         group("event", stmt, event_hit)
 
     if request.scope in ("all", "journal"):
-        mood = case(MOODS, value=JournalEntry.mood, else_=JournalEntry.mood)
-        stmt = (
-            select(JournalEntry)
-            .where(
-                or_(
-                    contains(cast(JournalEntry.date, String)),
-                    contains(JournalEntry.content),
-                    contains(mood),
-                )
-            )
-            .order_by(JournalEntry.date.desc())
-        )
+        stmt = select(JournalEntry).where(matches_journal(term)).order_by(JournalEntry.date.desc())
 
         def journal_hit(row):
             label = MOODS.get(row.mood, row.mood or "")

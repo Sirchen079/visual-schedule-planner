@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import DomainState from '../components/domain/DomainState.vue'
+import JournalExport from '../components/domain/JournalExport.vue'
+import type { JournalTrashItem } from '../api/journal'
 import { useRoute, useRouter } from 'vue-router'
 import { useJournalHistory } from '../composables/useJournalHistory'
 import MatchText from '../components/MatchText.vue'
@@ -11,6 +13,9 @@ import { useLocalClock } from '../stores/clock'
 
 const journal = useJournalStore()
 const clock = useLocalClock()
+const exporting = ref(false)
+const moved = ref<JournalTrashItem>()
+const restoring = ref(false)
 const confirm = ref<'discard' | 'delete' | 'replace' | null>(null)
 const text = computed({
   get: () => journal.draft?.content ?? journal.activeEntry?.content ?? '',
@@ -20,7 +25,7 @@ const mood = computed<string | null>(() => journal.draft ? journal.draft.mood : 
 const status = computed(() => journal.draftStatus[journal.activeDay])
 const route = useRoute()
 const router = useRouter()
-const { term, pages, scroller, rememberScroll, hasMore, busy, error, retry, loadMore, savedOnly } = useJournalHistory()
+const { term, pages, scroller, rememberScroll, revealDay, hasMore, busy, error, retry, loadMore, savedOnly } = useJournalHistory()
 const historyOpen = ref(false)
 const editor = ref<HTMLTextAreaElement>()
 const savedText = ref<HTMLElement>()
@@ -46,6 +51,7 @@ function locate() {
 async function showHistory() {
   historyOpen.value = true
   await nextTick()
+  revealDay()
   filter.value?.focus()
 }
 function clearQuery() {
@@ -97,9 +103,22 @@ function save() {
 }
 function applyChoice() {
   if (confirm.value === 'replace') return save()
-  if (confirm.value === 'delete') void journal.remove(journal.activeDay)
+  if (confirm.value === 'delete') void remove()
   if (confirm.value === 'discard') void journal.discard()
   confirm.value = null
+}
+async function remove() {
+  moved.value = await journal.remove(journal.activeDay)
+}
+async function undo() {
+  if (!moved.value) return
+  restoring.value = true
+  try {
+    await journal.restore(moved.value.id)
+    moved.value = undefined
+  } catch (e) {
+    journal.actionError = e instanceof Error ? e.message : '日记恢复失败'
+  } finally { restoring.value = false }
 }
 function shortcut(event: KeyboardEvent) {
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
@@ -136,6 +155,7 @@ onBeforeUnmount(() => {
   <section class="journal-view" @keydown="shortcut" @keydown.esc="escapeEditor">
     <Teleport defer to="#head-actions">
       <div class="pick">
+        <button class="export-btn" @click="exporting = true" :disabled="!journal.activeDay">导出日记</button>
         <button v-if="journal.activeDay !== clock.today" class="to-today" @click="openDay(clock.today)">回到今天</button>
         <input
           class="pick-in" type="date" :value="journal.activeDay" :max="clock.today" aria-label="选择日记日期"
@@ -191,6 +211,11 @@ onBeforeUnmount(() => {
           <span class="ed-status" role="status" :class="{ failed: status === 'failed' }">{{ saveStatus }}</span>
           <button v-if="status === 'failed'" class="retry" @click="journal.flushDraft(journal.activeDay)">重试</button>
         </header>
+        <div v-if="moved?.date === journal.activeDay" class="moved" role="status">
+          <span>{{ journal.activeEntry ? '旧版日记仍在回收站，新版已保存。' : '这页日记已移入回收站。' }}</span>
+          <button v-if="!journal.activeEntry" @click="undo" :disabled="restoring || journal.saving">撤销删除</button>
+          <RouterLink :to="{path: '/trash', query: {journal: moved.id}}">查看回收站</RouterLink>
+        </div>
         <div class="mood-row" role="group" aria-label="选择心情">
           <span class="mood-label">心情</span>
           <button v-for="m in MOOD_PRESETS" :key="m.key" class="mood-chip" :aria-pressed="mood === m.key"
@@ -204,11 +229,11 @@ onBeforeUnmount(() => {
         <p v-if="journal.actionError" class="ed-error" role="alert">{{ journal.actionError }}</p>
         <footer v-if="confirm" class="ed-foot choice">
           <span v-if="confirm === 'discard'">丢弃 {{ journal.activeDay }} 的草稿？</span>
-          <span v-else-if="confirm === 'delete'">永久删除 {{ journal.activeDay }} 的日记？</span>
+          <span v-else-if="confirm === 'delete'">将 {{ journal.activeDay }} 的日记移入回收站？</span>
           <span v-else>{{ journal.activeEntry ? '用草稿替换已保存的日记？' : '从草稿重新创建日记？' }}</span>
           <button class="cancel" @click="confirm = null">取消</button>
           <button class="drop" :disabled="journal.saving" @click="applyChoice">
-            {{ confirm === 'delete' ? '确认删除' : confirm === 'discard' ? '确认丢弃' : journal.activeEntry ? '确认替换' : '重新创建' }}
+            {{ confirm === 'delete' ? '移入回收站' : confirm === 'discard' ? '确认丢弃' : journal.activeEntry ? '确认替换' : '重新创建' }}
           </button>
         </footer>
         <footer v-else class="ed-foot">
@@ -225,6 +250,7 @@ onBeforeUnmount(() => {
         </footer>
       </template>
     </div>
+    <JournalExport v-if="exporting" :day="journal.activeDay" :query="term" @close="exporting = false" />
   </section>
 </template>
 
@@ -244,6 +270,15 @@ onBeforeUnmount(() => {
   border-radius: var(--radius-s); padding: 6px 8px;
 }
 .pick-in { font-family: var(--mono); min-width: 0; }
+.export-btn { padding: 6px 10px; border: 1px solid var(--line-2); border-radius: 7px; white-space: nowrap; }
+.export-btn:hover { color: var(--amber-soft); border-color: var(--line-hover); }
+.moved {
+  display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
+  font-size: 13px; color: var(--ink-2); padding: 10px; background: var(--amber-wash); border-radius: 7px;
+}
+.moved :is(button, a) { color: var(--amber-soft); }
+.moved :is(button, a):hover { text-decoration: underline; }
+.moved button:disabled { opacity: .6; }
 .to-today, .history-btn, .more, .retry { color: var(--amber-soft); white-space: nowrap; }
 .history-btn { display: none; align-self: flex-start; }
 .search { width: 100%; flex: none; height: 32px; }
