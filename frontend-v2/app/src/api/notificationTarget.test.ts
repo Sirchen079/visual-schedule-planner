@@ -35,3 +35,11 @@ it('opens an AI conversation notification and rejects malformed destinations', (
     expect(notificationTarget(value)).toBeUndefined()
   }
 })
+
+it('可定位回收站中的任务和恢复后的看板记录', () => {
+  expect(notificationTarget('/trash?task=12', 12)).toBe('/trash?task=12')
+  expect(notificationTarget('/board?task=12', 12)).toBe('/board?task=12')
+  for (const path of ['/trash?task=-1', '/trash?task=1&next=x', '/trash?task=0', '/trash?task=999999999999999999']) {
+    expect(notificationTarget(path, 12)).toBeUndefined()
+  }
+})

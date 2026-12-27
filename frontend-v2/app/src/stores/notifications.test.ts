@@ -135,12 +135,11 @@ describe('notifications store', () => {
     expect(calls).toHaveLength(1)
   })
 
-  it('openPanel：并发拉列表 + 未读数并落定', async () => {
+  it('openPanel：一次读取列表和全局未读数', async () => {
     const store = useNotificationsStore()
     stubFetch((url) => {
-      if (url.includes('/api/notifications/unread')) return jsonResponse({ count: 1 })
-      if (url.includes('/api/notifications?')) {
-        return jsonResponse([makeNotification({ id: 7 }), makeNotification({ id: 6, read_at: '2026-09-05T10:00:00' })])
+      if (url.endsWith('/api/notifications/search')) {
+        return jsonResponse({ items:[makeNotification({ id: 7 }), makeNotification({ id: 6, read_at: '2026-09-05T10:00:00' })], offset:0, total:2, unread:1 })
       }
       return jsonResponse({ detail: 'boom' }, 500)
     })
@@ -168,8 +167,7 @@ describe('notifications store', () => {
       if (init?.method === 'POST' && url.endsWith('/api/notifications/7/read')) {
         return failRead ? jsonResponse({ detail: '已读失败' }, 500) : jsonResponse({ ok: true })
       }
-      if (url.includes('/unread')) return jsonResponse({ count: 2 })
-      return jsonResponse([makeNotification({ id: 7 }), makeNotification({ id: 8, read_at: '2026-09-05T09:00:00' })])
+      return jsonResponse({ items:[makeNotification({ id: 7 }), makeNotification({ id: 8, read_at: '2026-09-05T09:00:00' })], offset:0, total:2, unread:2 })
     })
     await store.openPanel()
     expect(store.unreadCount).toBe(2)
@@ -198,8 +196,7 @@ describe('notifications store', () => {
       if (init?.method === 'POST' && _url.includes('/read-all')) {
         return fail ? jsonResponse({ detail: '批量失败' }, 500) : jsonResponse({ ok: true })
       }
-      if (_url.includes('/unread')) return jsonResponse({ count: 2 })
-      return jsonResponse([makeNotification({ id: 1 }), makeNotification({ id: 2 }), makeNotification({ id: 3, read_at: '2026-09-05T09:00:00' })])
+      return jsonResponse({ items:[makeNotification({ id: 1 }), makeNotification({ id: 2 }), makeNotification({ id: 3, read_at: '2026-09-05T09:00:00' })], offset:0, total:3, unread:2 })
     })
     await store.openPanel()
     await store.markAllRead()

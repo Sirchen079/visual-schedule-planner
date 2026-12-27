@@ -1,301 +1,211 @@
 <script setup lang="ts">
-/**
- * 头部通知铃铛（内容头右侧、时钟旁）：未读徽标 + 下拉通知面板。
- * - 未读数来自 notifications store 的 30s 轮询（壳层启停），0 不显示数字，99+ 封顶
- * - 面板每次打开重拉列表；逐条「已读」/顶部「全部已读」就地落章（本地增量维护未读数）
- * - 点外面关闭：透明点击层垫在面板下（ConversationList 同款手法，无全局监听可泄漏）
- * - 空态/加载/错误三态用 DomainState（空态在浮层里压紧内边距）
- */
-import { computed } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import AppIcon from '../AppIcon.vue'
-import DomainState from '../domain/DomainState.vue'
-import { useNotificationsStore } from '../../stores/notifications'
-import type { Notification } from '../../api/notifications'
+import MatchText from '../MatchText.vue'
+import { useNotificationsStore, PAGE_SIZE } from '../../stores/notifications'
+import type { Notification, NotificationKind } from '../../api/notifications'
 import { notificationTarget } from '../../api/notificationTarget'
 
 const store = useNotificationsStore()
-
-const badgeLabel = computed(() => (store.unreadCount > 99 ? '99+' : String(store.unreadCount)))
-
-function timeLabel(n: Notification): string {
-  if (!n.remind_at) return ''
-  const d = new Date(n.remind_at)
+const router = useRouter()
+const kinds = {
+  reminder: ['待办', '查看待办'], event_reminder: ['日程', '查看日程'], bill_reminder: ['账单', '查看账单'],
+  ai_run: ['对话', '查看对话'], followup: ['跟进', '查看跟进'], research_watch: ['资料跟进', '查看资料跟进'],
+} satisfies Record<NotificationKind, string[]>
+function label(kind: string) { return kinds[kind as NotificationKind] ?? ['通知', '查看记录'] }
+function link(item: Notification) { return notificationTarget(item.target_path, item.task_id) }
+function timeLabel(value: string) {
+  const d = new Date(value)
   if (Number.isNaN(d.getTime())) return ''
-  return `${d.getMonth() + 1}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+  const year = d.getFullYear() === new Date().getFullYear() ? '' : d.getFullYear() + '-'
+  return year + value.slice(5, 16).replace('T', ' ')
 }
-
-function openFollowup(n: Notification) { store.closePanel(); if (n.read_at === null) void store.markRead(n.id) }
-
-function toggle(): void {
-  if (store.panelOpen) store.closePanel()
-  else void store.openPanel()
+const panel = ref<HTMLDialogElement>()
+const list = ref<HTMLUListElement>()
+const input = ref<HTMLInputElement>()
+const phrase = ref('')
+const busy = computed(() => store.markingAll || store.markingRead.length > 0)
+const filtered = computed(() => !!store.query || !!store.kind || store.unreadOnly)
+const page = computed(() => Math.floor(store.offset / PAGE_SIZE) + 1)
+let debounce: ReturnType<typeof setTimeout> | undefined
+async function search(offset = 0) {
+  clearTimeout(debounce)
+  store.query = phrase.value.trim()
+  store.actionError = null
+  await store.search(offset)
+  if (list.value) list.value.scrollTop = 0
 }
+function inputQuery() {
+  clearTimeout(debounce)
+  debounce = setTimeout(search, 180)
+}
+function reset() {
+  phrase.value = ''
+  store.kind = null
+  store.unreadOnly = false
+  void search()
+  input.value?.focus()
+}
+async function mark(id?: number) {
+  const current = list.value ? [...list.value.querySelectorAll('button.li-read')] : []
+  const index = current.findIndex(button => button === document.activeElement)
+  if (id === undefined) await store.markAllRead()
+  else await store.markRead(id)
+  await nextTick()
+  if (!store.panelOpen || store.actionError || panel.value?.contains(document.activeElement)) return
+  const remaining = list.value?.querySelectorAll<HTMLButtonElement>('button.li-read')
+  const next = remaining?.[Math.min(index, remaining.length - 1)] ?? input.value
+  next?.focus()
+}
+async function open(item: Notification) {
+  if (busy.value || store.loading) return
+  const origin = list.value
+  const opened = await store.markRead(item.id, true)
+  if (!opened || !store.panelOpen || (list.value && origin !== list.value)) return
+  const target = link(opened)
+  if (!target) {
+    store.actionError = '原记录已删除，通知内容仍可查看。'
+    return
+  }
+  store.closePanel()
+  await router.push(target)
+}
+function refreshUnread() { void store.refreshUnread() }
+watch(() => store.panelOpen, async visible => {
+  clearTimeout(debounce)
+  if (!visible) {
+    panel.value?.close()
+    return
+  }
+  phrase.value = ''
+  await nextTick()
+  if (store.panelOpen) panel.value?.showModal()
+})
+onMounted(() => window.addEventListener('zhishi:notifications-changed', refreshUnread))
+onBeforeUnmount(() => {
+  clearTimeout(debounce)
+  window.removeEventListener('zhishi:notifications-changed', refreshUnread)
+  panel.value?.close()
+})
 </script>
 
 <template>
   <div class="bell-wrap">
-    <button
-      class="bell"
-      :data-open="store.panelOpen"
-      :aria-label="`通知（未读 ${store.unreadCount} 条）`"
-      title="通知"
-      @click="toggle"
-    >
+    <button class="bell" :data-open="store.panelOpen" :aria-expanded="store.panelOpen" aria-haspopup="dialog"
+      :aria-label="`通知（未读 ${store.unreadCount} 条）`" title="通知"
+      @click="store.panelOpen ? store.closePanel() : store.openPanel()">
       <AppIcon name="bell" :size="17" />
-      <span v-if="store.unreadCount > 0" class="badge">{{ badgeLabel }}</span>
+      <span v-if="store.unreadCount > 0" class="badge">{{ store.unreadCount > 99 ? '99+' : store.unreadCount }}</span>
     </button>
 
-    <button
-      v-if="store.panelOpen"
-      class="click-away"
-      aria-label="关闭通知面板"
-      tabindex="-1"
-      @click="store.closePanel()"
-    />
-
-    <div v-if="store.panelOpen" class="panel" role="dialog" aria-label="通知面板">
-      <header class="p-head">
-        <span class="cap">通知</span>
-        <button
-          v-if="store.unreadCount > 0"
-          class="read-all"
-          :disabled="store.markingAll"
-          @click="store.markAllRead()"
-        >
-          {{ store.markingAll ? '标记中…' : '全部已读' }}
-        </button>
-      </header>
-      <p v-if="store.actionError" class="warn" role="alert">{{ store.actionError }}</p>
-      <DomainState
-        class="p-state"
-        :loading="store.loading"
-        loading-text="正在拉取通知…"
-        :error="store.error"
-        :empty="!store.loading && !store.error && store.notifications !== null && store.notifications.length === 0"
-        empty-title="暂无通知"
-        @retry="store.openPanel()"
-      >
-        任务提醒与系统通知会出现在这里。
-      </DomainState>
-      <ul v-if="store.notifications && store.notifications.length > 0" class="list">
-        <li v-for="n in store.notifications" :key="n.id" :data-unread="n.read_at === null">
-          <div class="li-top">
-            <span class="li-title">{{ n.title || '（无标题）' }}</span>
-            <span v-if="timeLabel(n)" class="li-time">{{ timeLabel(n) }}</span>
+    <dialog ref="panel" class="panel" aria-label="通知面板" @click.self="store.closePanel()"
+      @cancel.prevent="store.closePanel()" @keydown.stop @keydown.esc.prevent="!$event.isComposing && store.closePanel()">
+      <div v-if="store.panelOpen" class="inner">
+        <header>
+          <h2>通知</h2>
+          <span class="unread" role="status">{{ store.unreadCount ? store.unreadCount + ' 条未读' : '全部已读' }}</span>
+          <button v-if="store.unreadCount > 0 && !store.kind && !store.query && !phrase.trim()" class="read-all"
+            :disabled="busy || store.loading" @click="mark()">{{ store.markingAll ? '标记中…' : '全部标为已读' }}</button>
+          <button class="close" aria-label="关闭通知面板" @click="store.closePanel()"><AppIcon name="x" :size="17" /></button>
+        </header>
+        <div class="tools">
+          <label class="query">
+            <AppIcon name="search" :size="16" />
+            <input ref="input" v-model="phrase" type="search" placeholder="搜索标题或内容" aria-label="搜索通知"
+              autofocus @input="!$event.isComposing && inputQuery()" @keydown.enter="!$event.isComposing && search()" />
+          </label>
+          <div class="filters">
+            <select v-model="store.kind" aria-label="通知类型" @change="search()">
+              <option :value="null">全部类型</option>
+              <option v-for="(names, kind) in kinds" :key="kind" :value="kind">{{ names[0] }}</option>
+            </select>
+            <label><input type="checkbox" v-model="store.unreadOnly" @change="search()" />只看未读</label>
+            <button v-if="filtered" @click="reset">清除筛选</button>
           </div>
-          <p v-if="n.body" class="li-body">{{ n.body }}</p>
-          <RouterLink v-if="notificationTarget(n.target_path, n.task_id)" class="li-open" :to="notificationTarget(n.target_path, n.task_id)!" @click="openFollowup(n)">{{ n.kind === 'bill_reminder' ? '查看账单' : n.kind === 'research_watch' ? '查看资料跟进' : n.kind === 'followup' ? '查看跟进' : n.kind === 'event_reminder' ? '查看日程' : '查看任务' }} →</RouterLink>
-          <button
-            v-if="n.read_at === null"
-            class="li-read"
-            :disabled="store.markingRead.includes(n.id)"
-            @click="store.markRead(n.id)"
-          >
-            {{ store.markingRead.includes(n.id) ? '标记中…' : '已读' }}
-          </button>
-        </li>
-      </ul>
-    </div>
+        </div>
+        <p v-if="store.actionError" class="warn" role="alert">{{ store.actionError }}</p>
+        <p v-if="store.error" role="alert" class="state">{{ store.error }} <button @click="search(store.offset)">重试</button></p>
+        <ul v-else-if="store.notifications?.length" class="list" ref="list" :aria-busy="store.loading">
+          <li v-for="n in store.notifications" :key="n.id" :data-unread="n.read_at == null">
+            <div class="meta">
+              <span v-if="n.read_at == null" class="dot" role="img" aria-label="未读"></span>
+              <span>{{ label(n.kind)[0] }}</span>
+              <time :datetime="n.remind_at">{{ timeLabel(n.remind_at) }}</time>
+            </div>
+            <h3><MatchText :text="n.title || '无标题通知'" :term="store.query" /></h3>
+            <p v-if="n.body" class="body"><MatchText :text="n.body" :term="store.query" /></p>
+            <div class="actions" v-if="link(n) || n.read_at == null || n.kind in kinds">
+              <a v-if="link(n)" class="li-open" :href="router.resolve(link(n)!).href" @click.prevent="open(n)">
+                {{ link(n)?.startsWith('/trash') ? '在回收站查看' : label(n.kind)[1] }}
+              </a>
+              <span v-else-if="n.kind in kinds" class="missing">原记录已删除</span>
+              <button v-if="n.read_at == null" class="li-read" :disabled="busy || store.loading" @click="mark(n.id)">
+                {{ store.markingRead.includes(n.id) ? '处理中…' : '标为已读' }}
+              </button>
+            </div>
+          </li>
+        </ul>
+        <p v-else class="state" role="status">{{ store.loading ? '正在读取通知…' : store.unreadOnly && !store.unreadCount ? '没有未读通知' : filtered ? '没有符合条件的通知' : '暂无通知' }}</p>
+        <footer v-if="!store.error && store.total > PAGE_SIZE && store.notifications?.length">
+          <button :disabled="busy || store.loading || !store.offset" @click="search(store.offset - PAGE_SIZE)">上一页</button>
+          <span role="status">{{ page }} / {{ Math.ceil(store.total / PAGE_SIZE) }} · 共 {{ store.total }} 条</span>
+          <button :disabled="busy || store.loading || store.offset + PAGE_SIZE >= store.total" @click="search(store.offset + PAGE_SIZE)">下一页</button>
+        </footer>
+      </div>
+    </dialog>
   </div>
 </template>
 
 <style scoped>
-.li-open { display:inline-block; color:var(--amber); font-size:12px; margin:0 12px 8px 0; }
-.bell-wrap {
-  position: relative;
-  display: flex;
-  align-items: center;
+.bell-wrap,.bell,header,.filters,.filters label,.query,.meta,.actions,footer { display:flex; align-items:center; }
+.bell-wrap,.bell { position:relative; }
+.bell,.close { display:grid; place-items:center; width:32px; height:32px; color:var(--ink-2); border-radius:7px; }
+.badge { position:absolute; right:-5px; top:-3px; min-width:16px; padding:3px 4px; font:600 10px/1 var(--mono); color:var(--btn-new-text); background:var(--btn-new-bg); border-radius:12px; }
+.panel { width:min(416px,100vw - 24px); max-width:none; max-height:none; margin:54px 14px 0 auto; padding:0; color:var(--ink); background:var(--bg-raise); border:0; border-radius:12px; box-shadow:var(--shadow-panel); overflow:hidden; }
+.panel::backdrop { background:rgba(24,18,14,.15); }
+.inner { display:flex; flex-direction:column; max-height:min(720px,calc(100dvh - 70px)); }
+header { gap:8px; padding:12px 14px 8px 18px; }
+h2 { font:600 20px/1.4 var(--serif); }
+.unread { margin-right:auto; font-size:12px; color:var(--ink-2); }
+.tools { padding:0 16px 10px; border-bottom:1px solid var(--line-2); }
+.query { min-height:36px; gap:8px; padding:5px 10px; border:1px solid var(--line-2); border-radius:7px; color:var(--ink-2); background:var(--bg-app); }
+.query input { flex:1; min-width:0; color:var(--ink); background:transparent; font:13px var(--sans); border:0; outline:none; }
+.query input::placeholder { color:var(--ink-3); }
+.filters { gap:12px; margin-top:10px; flex-wrap:wrap; }
+.filters label { cursor:pointer; gap:6px; font-size:13px; color:var(--ink-2); min-height:32px; }
+input[type=checkbox] { accent-color:var(--amber); }
+select { max-width:100%; font:13px var(--sans); color:var(--ink-2); padding:5px 9px; background:var(--bg-raise); border:1px solid var(--line-2); border-radius:7px; }
+.panel button:not(.close),a { padding:5px 8px; min-height:30px; border-radius:7px; color:var(--ink-2); font:500 13px/1.55 var(--sans); }
+a { color:var(--amber-soft); text-decoration:none; margin-left:-8px; }
+.filters button,.li-read { margin-left:auto; }
+button:not(:disabled):hover,a:hover { background:var(--ink-wash); color:var(--ink); }
+button:disabled { opacity:.55; cursor:default; }
+button:focus-visible,a:focus-visible,select:focus-visible,.query:focus-within,.filters label:has(:focus-visible) { outline:2px solid var(--amber); outline-offset:2px; }
+.list { flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; }
+li { padding:14px 18px 10px; border-bottom:1px solid var(--line); overflow-wrap:anywhere; }
+li:last-child { border:0; }
+.meta { gap:7px; font-size:12px; color:var(--ink-3); }
+time { margin-left:auto; font:11px var(--mono); }
+.dot { width:7px; height:7px; background:var(--amber); border-radius:50%; }
+h3 { margin:6px 0 4px; color:var(--ink-2); font:500 14px/1.55 var(--sans); }
+[data-unread=true] h3 { color:var(--ink); font-weight:650; }
+.body,.state,.warn { color:var(--ink-2); font-size:13px; line-height:1.7; white-space:pre-wrap; overflow-wrap:anywhere; }
+.actions { margin-top:5px; }
+.missing { font-size:12px; color:var(--ink-3); }
+.state { padding:32px 16px 42px; text-align:center; }
+.warn { color:var(--amber-soft); padding:8px 18px; }
+footer { justify-content:space-between; padding:8px 12px; border-top:1px solid var(--line-2); color:var(--ink-2); font-size:12px; font-variant-numeric:tabular-nums; }
+@media(max-width:380px) {
+  .panel { margin-right:12px; }
+  .filters { gap:5px; }
+  .filters button { padding-inline:3px; }
+  .tools { padding-inline:12px; }
 }
-.bell {
-  position: relative;
-  width: 30px;
-  height: 30px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: var(--radius-s);
-  color: var(--ink-3);
-}
-.bell:hover,
-.bell[data-open='true'] {
-  background: var(--ink-wash);
-  color: var(--ink-2);
-}
-.badge {
-  position: absolute;
-  top: -3px;
-  right: -6px;
-  min-width: 16px;
-  font-family: var(--mono);
-  font-size: 10px;
-  font-weight: 600;
-  line-height: 1;
-  text-align: center;
-  color: var(--btn-new-text);
-  background: var(--terra);
-  border-radius: var(--radius-pill);
-  padding: 2px 4px;
-}
-
-/* 点外面关闭：透明点击层 */
-.click-away {
-  position: fixed;
-  inset: 0;
-  z-index: 40;
-  cursor: default;
-}
-.panel {
-  position: absolute;
-  top: calc(100% + 8px);
-  right: 0;
-  z-index: 41;
-  width: 336px;
-  max-width: calc(100vw - 24px);
-  max-height: 440px;
-  display: flex;
-  flex-direction: column;
-  background: var(--bg-raise);
-  border: 1px solid var(--line-2);
-  border-radius: var(--radius-l);
-  box-shadow: var(--shadow-panel);
-  overflow: hidden;
-}
-.p-head {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 12px 14px 8px;
-  flex: none;
-  border-bottom: 1px solid var(--line);
-}
-.cap {
-  font-family: var(--mono);
-  font-size: 11.5px;
-  letter-spacing: 0.18em;
-  color: var(--ink-3);
-}
-.read-all {
-  margin-left: auto;
-  font-size: 11.5px;
-  color: var(--amber-soft);
-  border: 1px solid var(--line-2);
-  border-radius: var(--radius-pill);
-  padding: 2px 10px;
-}
-.read-all:hover:not(:disabled) {
-  border-color: var(--line-hover);
-}
-.read-all:disabled {
-  /* 浅色 --ctl-disabled-opacity=0.75（禁用文字须 ≥3:1）；暗色 fallback 0.5 不变 */
-  opacity: var(--ctl-disabled-opacity, 0.5);
-  cursor: default;
-}
-.warn {
-  flex: none;
-  font-size: 12px;
-  color: var(--terra-soft);
-  padding: 8px 14px 0;
-}
-.p-state {
-  flex: none;
-  overflow: auto;
-}
-/* DomainState 空态在浮层里压紧（默认 56px 上下留白是给整页的） */
-.p-state :deep(.ds-empty) {
-  padding: 26px 20px;
-}
-.p-state :deep(.ds-mark) {
-  font-size: 16px;
-}
-.p-state :deep(.ds-error) {
-  margin: 10px 14px;
-}
-
-.list {
-  overflow: auto;
-  padding: 6px 6px 8px;
-}
-.list li {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  padding: 9px 10px 9px 14px;
-  border-radius: var(--radius-s);
-}
-.list li[data-unread='true'] {
-  background: var(--amber-wash);
-}
-.list li[data-unread='true']::before {
-  content: '';
-  position: absolute;
-  left: 5px;
-  top: 12px;
-  bottom: 12px;
-  width: 2px;
-  border-radius: 1px;
-  background: var(--amber-soft);
-}
-.li-top {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  min-width: 0;
-}
-.li-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--ink);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-li[data-unread='false'] .li-title {
-  font-weight: 400;
-  color: var(--ink-2);
-}
-.li-time {
-  flex: none;
-  margin-left: auto;
-  font-family: var(--mono);
-  font-size: 11px;
-  color: var(--ink-3);
-}
-.li-body {
-  font-size: 12.5px;
-  line-height: 1.7;
-  color: var(--ink-2);
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-.li-read {
-  align-self: flex-start;
-  font-size: 11px;
-  color: var(--amber-soft);
-  border: 1px solid var(--line-2);
-  border-radius: var(--radius-pill);
-  padding: 1px 9px;
-  margin-top: 2px;
-}
-.li-read:hover:not(:disabled) {
-  border-color: var(--line-hover);
-}
-.li-read:disabled {
-  /* 同 read-all：浅色 0.75、暗色 fallback 0.5 不变 */
-  opacity: var(--ctl-disabled-opacity, 0.5);
-  cursor: default;
-}
-
-@media (max-width: 880px) {
-  .panel {
-    position: fixed;
-    top: 52px;
-    left: 12px;
-    right: 12px;
-    width: auto;
-    max-width: none;
-  }
+@media(max-height:470px) {
+  .panel { margin-top:8px; }
+  .inner { max-height:calc(100dvh - 16px); }
+  header { padding-block:4px; }
+  .filters { margin-top:5px; }
 }
 </style>

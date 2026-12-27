@@ -1,21 +1,11 @@
-/**
- * 通知 store：未读数轮询 + 面板列表 + 已读维护。
- * - 无 SSE 推送：未读数 30s 轮询一次（startPolling/stopPolling 由壳层挂载/卸载调用，页面隐藏时暂停 tick，
- *   恢复可见立即补拉一次）；轮询失败静默（下一 tick 自愈），不打扰用户。
- * - 面板每次打开都重拉列表（openPanel，顺带校准未读数）；关闭只收面板不清数据。
- * - 已读走本地增量维护：markRead/markAllRead 成功后就地落章 read_at 并维护 unreadCount，不整表重拉闪烁。
- */
 import { defineStore } from 'pinia'
 import {
-  getUnreadCount,
-  listNotifications,
-  markAllNotificationsRead,
-  markNotificationRead,
-  type Notification,
+  getUnreadCount, searchNotifications, openNotification, markAllNotificationsRead, markNotificationRead,
+  type Notification, type NotificationKind,
 } from '../api/notifications'
 
-/** 未读数轮询间隔（毫秒） */
 export const NOTIFICATIONS_POLL_MS = 30_000
+export const PAGE_SIZE = 20
 
 interface NotificationsState {
   unreadCount: number
@@ -23,12 +13,19 @@ interface NotificationsState {
   panelOpen: boolean
   loading: boolean
   error: string | null
-  /** 标记已读失败等操作级错误（与列表加载 error 分开，语义不互染） */
   actionError: string | null
-  /** 正在标记已读的通知 id */
   markingRead: number[]
   markingAll: boolean
+  query: string
+  kind: NotificationKind | null
+  unreadOnly: boolean
+  offset: number
+  total: number
+  revision: number
+  readRevision: number
 }
+
+function message(error: unknown) { return error instanceof Error ? error.message : String(error) }
 
 /** 页面是否隐藏（node 测试环境无 document，容错为「可见」） */
 function isHidden(): boolean {
@@ -49,14 +46,25 @@ export const useNotificationsStore = defineStore('notifications', {
     actionError: null,
     markingRead: [],
     markingAll: false,
+    query: '',
+    kind: null,
+    unreadOnly: false,
+    offset: 0,
+    total: 0,
+    revision: 0,
+    readRevision: 0,
   }),
 
   actions: {
     /** 拉一次未读数（轮询 tick 与恢复可见补拉共用）；失败静默等下一 tick。 */
     async refreshUnread(): Promise<void> {
       try {
+        const current = ++this.readRevision
         const r = await getUnreadCount()
+        if (current !== this.readRevision || this.loading || this.markingRead.length || this.markingAll) return
+        const changed = this.unreadCount !== r.count
         this.unreadCount = r.count
+        if (changed && this.panelOpen) await this.search(this.offset)
       } catch {
         // 轮询失败不打扰：下一 tick 重试
       }
@@ -90,60 +98,88 @@ export const useNotificationsStore = defineStore('notifications', {
       visibilityHandler = null
     },
 
-    /** 打开面板：每次打开都重拉列表保证新鲜，未读数顺带与服务端对账。 */
     async openPanel(): Promise<void> {
       this.panelOpen = true
-      this.loading = true
-      this.error = null
-      try {
-        const [rows, unread] = await Promise.all([listNotifications(), getUnreadCount()])
-        this.notifications = rows
-        this.unreadCount = unread.count
-      } catch (e) {
-        this.error = e instanceof Error ? e.message : '通知加载失败'
-      } finally {
-        this.loading = false
-      }
+      this.offset = this.total = 0
+      this.query = ''
+      this.kind = null
+      this.unreadOnly = false
+      this.actionError = null
+      this.notifications = null
+      await this.search(0)
     },
 
     closePanel(): void {
       this.panelOpen = false
+      this.revision++
+      this.loading = false
     },
 
-    /** 单条已读：成功后就地落章 read_at 并扣减未读数；已是已读则不白发请求。 */
-    async markRead(id: number): Promise<void> {
-      const item = this.notifications?.find((n) => n.id === id)
-      if (!item || item.read_at !== null || this.markingRead.includes(id)) return
-      this.markingRead = [...this.markingRead, id]
-      this.actionError = null
+    async search(offset = 0): Promise<void> {
+      const current = ++this.revision
+      this.readRevision++
+      this.loading = true
+      this.error = null
       try {
-        await markNotificationRead(id)
-        item.read_at = new Date().toISOString()
-        if (this.unreadCount > 0) this.unreadCount -= 1
+        const page = await searchNotifications({
+          offset, limit: PAGE_SIZE, query: this.query.trim(), kind: this.kind, unread_only: this.unreadOnly,
+        })
+        if (current !== this.revision) return
+        this.offset = page.offset
+        this.total = page.total
+        this.notifications = page.items
+        this.unreadCount = page.unread
       } catch (e) {
-        this.actionError = e instanceof Error ? e.message : '标记已读失败'
+        if (current === this.revision) this.error = message(e)
       } finally {
-        this.markingRead = this.markingRead.filter((x) => x !== id)
+        if (current === this.revision) this.loading = false
       }
     },
 
-    /** 全部已读：服务端把所有通知置读，本地就地落章面板内未读项并把未读数清零。 */
+    async markRead(id: number, opening = false): Promise<Notification | undefined> {
+      const item = this.notifications?.find(n => n.id === id)
+      if (!item || (!opening && item.read_at != null) || this.markingRead.includes(id) || this.markingAll) return
+      this.markingRead.push(id)
+      this.actionError = null
+      try {
+        const target = opening ? await openNotification(id) : undefined
+        if (!opening) await markNotificationRead(id)
+        this.readRevision++
+        const visible = this.notifications?.find(n => n.id === id)
+        if (visible && visible.read_at == null) {
+          visible.read_at = target?.read_at ?? new Date().toISOString()
+          if (this.unreadCount > 0) this.unreadCount--
+        }
+        if (visible && target) Object.assign(visible, target)
+        if (this.panelOpen && (this.unreadOnly || this.loading || !visible)) await this.search(this.offset)
+        return target
+      } catch (e) {
+        this.actionError = message(e)
+      } finally {
+        this.markingRead = this.markingRead.filter(x => x !== id)
+      }
+    },
+
     async markAllRead(): Promise<void> {
-      if (this.markingAll) return
+      if (this.markingAll || this.markingRead.length) return
       this.markingAll = true
       this.actionError = null
       try {
         await markAllNotificationsRead()
+        this.readRevision++
         const now = new Date().toISOString()
         for (const n of this.notifications ?? []) {
-          if (n.read_at === null) n.read_at = now
+          if (n.read_at == null) n.read_at = now
         }
         this.unreadCount = 0
+        if (this.unreadOnly) {
+          this.total = this.offset = 0
+          this.notifications = []
+        }
+        if (this.loading) await this.search(this.offset)
       } catch (e) {
-        this.actionError = e instanceof Error ? e.message : '全部已读失败'
-      } finally {
-        this.markingAll = false
-      }
+        this.actionError = message(e)
+      } finally { this.markingAll = false }
     },
   },
 })

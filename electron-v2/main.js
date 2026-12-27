@@ -35,7 +35,7 @@ let shutdownPromise = null
 let shutdownComplete = false
 let backendGaveUp = false // 启动失败已判定，避免 exit 事件再叠加弹框
 let notifyTimer = null
-let notifiedIds = new Set() // 已弹过系统通知的未读 id，防止每 30s 重复弹同一条
+let notifiedThrough = 0 // 本次运行已汇总到的通知编号。补发提醒的时间可能早于旧记录。
 let backendPid = 0 // 后端子进程 PID，用于退出检测和诊断。
 let smokePageLoaded = false // 自检步骤①等 did-finish-load 的事件到达标记
 
@@ -239,8 +239,9 @@ function widgetRequest(p, method = 'GET', body) {
         try {
           const result = JSON.parse(raw)
           if (method !== 'GET' && mainWindow && !mainWindow.isDestroyed()) {
+            const changed = p.startsWith('/api/notifications/') ? 'zhishi:notifications-changed' : 'zhishi:tasks-changed'
             mainWindow.webContents.executeJavaScript(
-              "window.dispatchEvent(new Event('zhishi:tasks-changed'))").catch(() => {})
+              `window.dispatchEvent(new Event('${changed}'))`).catch(() => {})
           }
           resolve(result)
         } catch (_) { reject(new Error('服务返回了无效数据')) }
@@ -333,16 +334,14 @@ function updateTrayMenu() {
 }
 
 // ---------- 通知轮询 ----------
-// 每 30s GET /api/notifications/unread；count>0 且（窗口隐藏或失焦）时弹系统通知，
-// 标题取最新一条未读；点击通知聚焦主窗。已读判定交给前端，本壳只负责提醒：
-// 弹过的 id 记入 notifiedIds，避免同一条未读每 30s 重复打扰。
+// 主窗在后台时只取新增未读摘要。点击时重新解析目标并标记这一条已读。
 
 // 深链白名单：通知 target_path 必须逐字匹配这些内部路由形态才允许注入
 // location.hash（防任意字符串进页面地址）。后端新增 target_path 形态时在此登记。
 function internalDeepLink(target) {
   return /^\/ledger\?bill=[1-9]\d*$/.test(target)
     || /^\/calendar\?date=\d{4}-\d{2}-\d{2}&event=[1-9]\d*$/.test(target)
-    || /^\/board\?task=[1-9]\d*$/.test(target)
+    || /^\/(?:board|trash)\?task=[1-9]\d*$/.test(target)
     || /^\/research\?project=[1-9]\d*(?:&followup=[1-9]\d*)?$/.test(target)
     || /^\/chat\?conversation=[1-9]\d*$/.test(target)
 }
@@ -350,43 +349,29 @@ function internalDeepLink(target) {
 async function pollNotifications() {
   try {
     if (desktopSettings && !desktopSettings.snapshot().notifications) return
-    const unread = await getJson('/api/notifications/unread')
-    if (!unread || !(unread.count > 0)) {
-      notifiedIds.clear() // 已清零：重置提醒记忆，后续新未读可再次提醒
-      return
-    }
     const userLooking =
       mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && mainWindow.isFocused()
     if (!NOTIFY_SELFTEST && userLooking) {
       return // 用户正在看，不打扰（也不标记，转后台后仍会提醒）
     }
-    const list = await getJson('/api/notifications?limit=50')
-    const unreadItems = (Array.isArray(list) ? list : [])
-      .filter((n) => n && n.read_at == null && !notifiedIds.has(n.id))
-    if (!unreadItems.length) return
-    // 最新一条：remind_at 降序，其次 id 降序
-    unreadItems.sort((a, b) =>
-      String(b.remind_at || '').localeCompare(String(a.remind_at || '')) || (b.id - a.id)
-    )
-    const latest = unreadItems[0]
-    for (const n of unreadItems) {
-      notifiedIds.add(n.id)
-      if (notifiedIds.size > 500) notifiedIds = new Set([...notifiedIds].slice(-200))
-    }
+    const { latest, count, through_id } = await getJson(`/api/notifications/pending?after_id=${notifiedThrough}`)
+    if (!latest || through_id <= notifiedThrough) return
     const toast = new Notification({
       title: latest.title || APP_NAME,
-      body: (latest.body || '') + (unreadItems.length > 1 ? `\n另有 ${unreadItems.length - 1} 条新通知，请在通知中心查看。` : ''),
+      body: (latest.body || '') + (count > 1 ? `\n另有 ${count - 1} 条新通知，可在通知面板查看。` : ''),
       icon: path.join(__dirname, 'assets', 'icon.png'),
       silent: false,
     })
-    toast.on('click', () => {
-      const target = latest.target_path || (Number.isSafeInteger(latest.task_id) && latest.task_id > 0 ? `/board?task=${latest.task_id}` : '')
+    toast.on('click', async () => {
+      const opened = await widgetRequest(`/api/notifications/${latest.id}/open`, 'POST').catch(() => null)
+      const target = opened?.target_path
       showMainWindow(internalDeepLink(target) ? target : undefined)
     })
     toast.on('show', () => console.log('[shell] Notification show 事件已触发（系统已展示 toast）'))
     toast.on('failed', (_e, error) => console.error(`[shell] Notification 展示失败：${error}`))
     toast.show()
-    console.log(`[shell] 已弹系统通知：${latest.title}（未读 ${unread.count} 条）`)
+    notifiedThrough = through_id
+    console.log(`[shell] 已汇总 ${count} 条新通知`)
   } catch (_) {
     // 后端未就绪/瞬时失败：静默等下一轮
   }

@@ -63,7 +63,7 @@ export const SHORTCUTS: ShortcutDef[] = [
     desc: '结束当前计时并开始休息',
     combos: ['shift+f'],
   },
-  { id: 'notifications', group: 'global', keys: 'u', desc: '查看或收起通知', combos: ['u'] },
+  { id: 'notifications', group: 'global', keys: 'u', desc: '打开通知面板，Esc 收起', combos: ['u'] },
   { id: 'reload', group: 'global', keys: 'r', desc: '刷新当前页面的数据', combos: ['r'] },
   { id: 'open-settings', group: 'global', keys: 'Ctrl+,', desc: '打开设置', combos: ['ctrl+,'] },
   // ---- 导航（g 前缀）----
