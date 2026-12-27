@@ -3,21 +3,29 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import ResearchProjectForm from '../components/ResearchProjectForm.vue'
 import MaterialSearch from '../components/MaterialSearch.vue'
-import { materialTarget } from '../api/materials'
+import MaterialReader from '../components/MaterialReader.vue'
+import type { ReaderStart } from '../api/materials'
 import ResearchWatch from '../components/ResearchWatch.vue'
 import ResearchFollowups from '../components/ResearchFollowups.vue'
 import ResearchFeedback from '../components/ResearchFeedback.vue'
 import ResearchPlanHistory from '../components/ResearchPlanHistory.vue'
 import * as api from '../api/research'
-import { listFiles, uploadFile, type LibraryFile } from '../api/files'
+import LibraryPicker from '../components/LibraryPicker.vue'
+import { uploadFile, type LibraryFile } from '../api/files'
 import { updateTask } from '../api/tasks'
 import { useRunStore } from '../stores/run'
 import { useResearchContext } from '../stores/researchContext'
 const route = useRoute(), router = useRouter(), run = useRunStore(), context = useResearchContext()
+const reader = ref<ReaderStart>()
 const projects = ref<api.Project[]>([]), detail = ref<api.ProjectDetail | null>(null)
 const archived = ref(false), busy = ref(false), loading = ref(false), error = ref(''), notice = ref('')
 const form = ref<'new' | 'edit' | null>(null), editVersion = ref(0), editSpec = ref<api.ProjectSpec>()
-const token = ref(crypto.randomUUID()), sourceUrl = ref(''), fileId = ref<number | null>(null), files = ref<LibraryFile[]>([])
+const token = ref(crypto.randomUUID()), sourceUrl = ref('')
+const picking = ref(false), linked = ref<number[]>([]), failures = ref('')
+const associated = computed(() => [
+  ...linked.value,
+  ...(detail.value?.sources.flatMap(s => s.library_file_id && s.library_state === 'active' ? [s.library_file_id] : []) ?? []),
+])
 const editor = ref(false), rationale = ref(''), steps = ref<api.Step[]>([])
 const feedbackIds = ref<number[]>([])
 const planEditor = ref<HTMLFormElement>()
@@ -110,15 +118,42 @@ async function sourceAction(fn: (id: number) => Promise<api.ResearchSource>) {
     const source = await fn(id)
     if (id !== selected.value) return
     if (source.status !== 'verified' || source.error) throw new Error(source.error || '暂未取得正文，可稍后重试。')
-    sourceUrl.value = ''; fileId.value = null; notice.value = '资料正文已关联到项目。'
+    sourceUrl.value = ''; notice.value = '资料正文已关联到项目。'
   })
 }
 async function pickUpload(e: Event) {
   const el = e.target as HTMLInputElement, file = el.files?.[0]; el.value = ''
   if (file) await sourceAction(async id => { const saved = await uploadFile(file); return api.attachMaterial(id, saved.id) })
 }
-async function loadFiles() {
-  await act(async () => { files.value = (await listFiles()).filter(f => f.resource_type !== 'link'); if (!files.value.length) notice.value = '资料库中暂时没有可关联的文件，可以先上传学习材料。' })
+function openLibrary() {
+  linked.value = []
+  failures.value = ''
+  picking.value = true
+}
+async function linkFiles(files: LibraryFile[]) {
+  const id = selected.value
+  if (!id) return
+  failures.value = ''
+  await act(async () => {
+    const errors: string[] = []
+    const duplicates: string[] = []
+    let added = 0
+    for (const file of files) {
+      if (id !== selected.value) return
+      try {
+        const source = await api.attachMaterial(id, file.id)
+        if (id !== selected.value) return
+        if (source.status !== 'verified' || source.error) throw new Error(source.error || '暂未取得正文')
+        if (source.library_file_id !== file.id) duplicates.push('《' + file.original_name + '》与《' + source.title + '》内容相同，沿用已有资料。')
+        else added++
+        linked.value.push(file.id)
+      } catch (e) { errors.push(file.original_name + ' · ' + message(e)) }
+    }
+    if (id !== selected.value) return
+    notice.value = [(added ? '已关联 ' + added + ' 份文档。' : ''), ...duplicates].join('')
+    if (errors.length) failures.value = notice.value + '以下文档未关联，可取消勾选或重试。' + errors.join('。')
+    else picking.value = false
+  })
 }
 async function apply() {
   const p = plan.value; if (!p) return
@@ -144,7 +179,7 @@ function outcomeText(value: string) {
 }
 const statusNames: Record<string, string> = { todo: '待开始', doing: '进行中', done: '已完成', deleted: '已删除', missing: '记录已移除' }
 watch(editorMode, () => { targetLinkId.value = null; manualMoveIds.value = [] }, { flush: 'sync' })
-watch(selected, () => { generation++; detail.value = null; context.project = null; form.value = null; editor.value = false; steps.value = []; feedbackIds.value = []; editorMode.value = 'extension'; targetLinkId.value = null; manualMoveIds.value = []; rationale.value = ''; error.value = ''; notice.value = ''; void load() })
+watch(selected, () => { picking.value = false; reader.value = undefined; generation++; detail.value = null; context.project = null; form.value = null; editor.value = false; steps.value = []; feedbackIds.value = []; editorMode.value = 'extension'; targetLinkId.value = null; manualMoveIds.value = []; rationale.value = ''; error.value = ''; notice.value = ''; void load() })
 watch(() => run.phase, phase => { if (['completed','cancelled','awaiting_approval'].includes(phase)) void load() })
 onMounted(() => { void load(); window.addEventListener('focus', load) })
 onUnmounted(() => { generation++; context.project = null; window.removeEventListener('focus', load) })
@@ -152,6 +187,7 @@ onUnmounted(() => { generation++; context.project = null; window.removeEventList
 
 <template>
   <section class="research-view" aria-label="学习与研究">
+    <MaterialReader v-if="reader" v-bind="reader" @close="reader = undefined" />
     <header><div><h1>学习与研究</h1><p class="hint">新建项目，或在对话中告诉知时你的学习目标。</p></div><button @click="openForm('new')" :disabled="busy">＋ 新建项目</button></header>
     <div class="tabs"><button :class="{ chosen: !archived }" :aria-pressed="!archived" @click="switchProjects(false)" :disabled="busy">进行中的项目</button><button :class="{ chosen: archived }" :aria-pressed="archived" @click="switchProjects(true)" :disabled="busy">已归档</button><button @click="error = ''; load()" :disabled="loading">{{ loading ? '读取中…' : '刷新' }}</button></div>
     <div v-if="error" class="error" role="alert">{{ error }}</div><div v-if="notice" class="notice" role="status">{{ notice }}</div>
@@ -172,15 +208,16 @@ onUnmounted(() => { generation++; context.project = null; window.removeEventList
       <ResearchFeedback :key="`feedback-${project.id}`" :project="project" :tasks="detail.tasks" :page="detail.feedback" :parent-busy="busy" @busy="busy = $event" @updated="load" @prepare="fromFeedback" />
       <article><div class="row-head"><h2>项目资料</h2><button v-if="active" class="primary" @click="gather" :disabled="busy">{{ busy ? '处理中…' : '检索资料' }}</button></div><p class="hint">检索使用项目主题作为关键词。获取到正文的网页会保存至资料库；“已获取”表示可以阅读，不代表内容已证实。</p>
         <template v-if="active"><form class="inline-form" @submit.prevent="sourceAction(id => api.addSource(id, sourceUrl))"><label>添加资料链接<input v-model="sourceUrl" type="url" required placeholder="https://…"></label><button :disabled="busy">获取正文</button></form>
-          <div class="actions"><label class="upload">上传学习材料<input type="file" :disabled="busy" @change="pickUpload"></label><button @click="loadFiles" :disabled="busy">从资料库选择</button></div>
-          <form v-if="files.length" class="inline-form" @submit.prevent="sourceAction(id => api.attachMaterial(id, fileId!))"><label>已有材料<select v-model="fileId" required><option :value="null" disabled>选择材料</option><option v-for="f in files" :key="f.id" :value="f.id">{{ f.original_name }}</option></select></label><button :disabled="busy || !fileId">关联项目</button></form>
+          <div class="actions"><label class="upload">上传学习材料<input type="file" :disabled="busy" @change="pickUpload"></label><button @click="openLibrary" aria-haspopup="dialog" :disabled="busy">从资料库选择</button></div>
+          <LibraryPicker v-if="picking" mode="project" :existing="associated" :busy="busy"
+            :error="failures" @picked="linkFiles" @close="picking = false" />
         </template>
         <MaterialSearch v-if="detail.sources.length" :project-id="project.id" />
         <p v-if="!detail.sources.length" class="empty">资料可以来自公开网页，也可以是你自己的文件。</p>
         <div v-for="s in detail.sources" :key="s.id" class="source"><div class="row-head"><h3>{{ s.title }}</h3><span class="badge">{{ s.superseded_by ? '历史版本' : s.status === 'verified' ? '已获取正文' : s.status === 'failed' ? '获取失败' : '待获取' }}</span></div>
-          <a v-if="s.kind === 'web' && api.publicSourceUrl(s.url)" :href="api.publicSourceUrl(s.url)" target="_blank" rel="noopener noreferrer">打开原网页 ↗</a><RouterLink v-else to="/library">打开资料库 →</RouterLink>
+          <a v-if="s.kind === 'web' && api.publicSourceUrl(s.url)" :href="api.publicSourceUrl(s.url)" target="_blank" rel="noopener noreferrer">打开原网页 ↗</a><RouterLink v-else :to="s.library_file_id && s.library_state === 'active' ? { path: '/library', query: {file: s.library_file_id} } : '/library'">打开资料库 →</RouterLink>
           <p v-if="s.retrieved_at" class="hint">获取于 {{ s.retrieved_at.replace("T", " ").slice(0, 19) }}</p><p v-if="s.superseded_by" class="hint">已获取更新版本；此版本保留供核对原任务引用。</p><p v-if="s.error" class="error">{{ s.error }}</p><p v-if="s.library_state !== 'active'" class="hint">原资料库记录已删除或不可用，项目保留已有正文。</p>
-          <p v-if="s.library_file_id && s.library_state === 'active'"><RouterLink :to="materialTarget(s.library_file_id)">分段阅读与正文检索 →</RouterLink><span v-if="s.document" class="hint"> · {{ s.document.total_parts }} 个片段{{ s.document.partial ? '，保存范围有限或完整性未确认' : '' }}</span></p>
+          <p v-if="s.library_file_id && s.library_state === 'active'"><button @click="reader = {fileId:s.library_file_id}">分段阅读与正文检索</button><span v-if="s.document" class="hint"> · {{ s.document.total_parts }} 个片段{{ s.document.partial ? '，保存范围有限或完整性未确认' : '' }}</span></p>
           <p v-for="warning in (s.document?.warnings || [])" :key="warning" class="hint">{{ warning }}</p><p v-if="s.kind === 'web' && s.status === 'verified' && !s.document && !s.superseded_by" class="hint">旧版网页只保存开头预览，重新获取后可继续阅读后续内容。</p><details v-if="s.content"><summary>阅读开头预览</summary><pre>{{ s.content }}</pre></details><button v-if="active && !s.superseded_by && s.kind === 'web'" :data-refresh-source="s.id" @click="sourceAction(id => api.fetchSource(id, s.id, s.status === 'verified'))" :disabled="busy">{{ s.status === 'verified' ? '重新获取网页' : '重试获取' }}</button>
         </div>
       </article>
@@ -203,13 +240,13 @@ onUnmounted(() => { generation++; context.project = null; window.removeEventList
         <div v-if="plan" class="plan"><p class="badge">{{ plan.kind === 'replan' ? '重排方案' : plan.kind === 'extension' ? '追加学习方案' : plan.kind === 'revision' ? '课程调整方案' : '学习方案' }} · {{ plan.state === 'applied' ? '已落实' : '待落实' }}</p><p class="prose">{{ plan.rationale }}</p>
           <div v-if="plan.revision" class="revision-summary"><p><strong>{{ plan.revision.mode === 'replace' ? '替换内容' : '前插内容' }}</strong> · 目标：{{ plan.revision.before_task.title }}</p><p class="hint">新增 {{ plan.units.filter(u => !u.existing_task_id).length }} 项 · 替换 {{ plan.units.filter(u => u.replace_content).length }} 项；已有任务的编号和完成记录保留。</p><details><summary>修改前记录</summary><pre>{{ plan.revision.before_task.notes }}</pre></details><p v-for="t in plan.revision.moved_manual" :key="String(t.task_link_id)" class="hint">本次明确允许调整手工时间：{{ t.title }}</p><p v-for="warning in plan.revision.warnings" :key="warning" class="error">{{ warning }}</p></div><p class="hint">{{ plan.assignments.length }} 项排入日历 · {{ plan.unassigned.length }} 项未排入 · {{ plan.preserved.length }} 项保留</p>
           <p v-if="plan.state === 'draft' && plan.project_version !== project.version" class="error">项目或反馈已修改，请重新生成预览。</p>
-          <ol><li v-for="(unit,i) in plan.units" :key="i"><strong>{{ unit.title }}</strong><span v-if="plan.revision" class="badge">{{ unit.replace_content ? '替换原步骤' : unit.existing_task_id ? '重排已有任务' : '新内容' }}</span><p class="prose">{{ outcomeText(unit.outcome) }}</p><p class="time">{{ unit.minutes }} 分钟 · {{ slot(i) ? `${slot(i)!.date} ${slot(i)!.start}–${slot(i)!.end}` : `暂未安排：${unassigned(i) || '保留现状'}` }}</p><p v-if="unit.source_ids.length" class="hint">依据：{{ sourceNames(unit.source_ids) }}</p><blockquote v-for="(ref,r) in (unit.source_refs || [])" :key="r"><p>{{ ref.quote }}</p><RouterLink v-if="detail.sources.find(s => s.id === ref.source_id)?.library_file_id" :to="materialTarget(detail.sources.find(s => s.id === ref.source_id)!.library_file_id!, ref.part, ref.revision)">核对原文 · 片段 {{ ref.part }}</RouterLink></blockquote></li></ol>
+          <ol><li v-for="(unit,i) in plan.units" :key="i"><strong>{{ unit.title }}</strong><span v-if="plan.revision" class="badge">{{ unit.replace_content ? '替换原步骤' : unit.existing_task_id ? '重排已有任务' : '新内容' }}</span><p class="prose">{{ outcomeText(unit.outcome) }}</p><p class="time">{{ unit.minutes }} 分钟 · {{ slot(i) ? `${slot(i)!.date} ${slot(i)!.start}–${slot(i)!.end}` : `暂未安排：${unassigned(i) || '保留现状'}` }}</p><p v-if="unit.source_ids.length" class="hint">依据：{{ sourceNames(unit.source_ids) }}</p><blockquote v-for="(ref,r) in (unit.source_refs || [])" :key="r"><p>{{ ref.quote }}</p><button v-if="detail.sources.find(s => s.id === ref.source_id)?.library_file_id" @click="reader = {fileId: detail.sources.find(s => s.id === ref.source_id)!.library_file_id!, part:ref.part, revision:ref.revision, quote:ref.quote}">核对原文 · 片段 {{ ref.part }}</button></blockquote></li></ol>
           <p v-if="plan.preserved.length" class="hint">已完成、进行中、手工调整或已删除的任务保持现状。下方显示任务的实时状态。</p>
           <p v-if="plan.unassigned.length" class="hint">未排入的事项会保留为待办。可以扩大规划窗口或可用时间后再重排。</p>
           <div class="actions"><RouterLink v-if="plan.state === 'applied'" to="/calendar">查看日历 →</RouterLink><button v-if="active && plan.state === 'draft'" class="primary" @click="apply" :disabled="busy || plan.project_version !== project.version">确认落实计划</button></div>
         </div><p v-else class="empty">目标清楚之后，把第一步安排下来。</p>
       </article>
-      <article v-if="detail.tasks.length"><div class="row-head"><h2>实际进度</h2><RouterLink to="/board">打开看板 →</RouterLink></div><div v-for="task in detail.tasks" :key="task.id" class="task"><div class="row-head"><h3>{{ task.title }}</h3><span class="badge">{{ statusNames[task.status] || task.status }}</span></div><p v-for="s in task.slots" :key="s.id" class="hint">{{ s.date }} {{ s.start || '' }}{{ s.end ? `–${s.end}` : '' }}</p><details v-if="task.notes"><summary>完成标准与记录</summary><pre>{{ outcomeText(task.notes) }}</pre></details><blockquote v-for="(ref,r) in (task.source_refs || [])" :key="r"><p>{{ ref.quote }}</p><RouterLink v-if="detail.sources.find(s => s.id === ref.source_id)?.library_file_id" :to="materialTarget(detail.sources.find(s => s.id === ref.source_id)!.library_file_id!, ref.part, ref.revision)">核对原文 · 片段 {{ ref.part }}</RouterLink></blockquote><div v-if="active" class="actions"><button v-if="revisionTargets.find(t => t.task_link_id === task.id)?.can_insert_before" @click="startRevision('insert_before', task.id)" :disabled="busy">在此之前补充</button><button v-if="revisionTargets.find(t => t.task_link_id === task.id)?.can_replace" @click="startRevision('replace', task.id)" :disabled="busy">调整这一步内容</button></div><button v-if="active && task.task_id && ['todo','doing'].includes(task.status)" @click="complete(task.task_id)" :disabled="busy">标记完成</button></div></article>
+      <article v-if="detail.tasks.length"><div class="row-head"><h2>实际进度</h2><RouterLink to="/board">打开看板 →</RouterLink></div><div v-for="task in detail.tasks" :key="task.id" class="task"><div class="row-head"><h3>{{ task.title }}</h3><span class="badge">{{ statusNames[task.status] || task.status }}</span></div><p v-for="s in task.slots" :key="s.id" class="hint">{{ s.date }} {{ s.start || '' }}{{ s.end ? `–${s.end}` : '' }}</p><details v-if="task.notes"><summary>完成标准与记录</summary><pre>{{ outcomeText(task.notes) }}</pre></details><blockquote v-for="(ref,r) in (task.source_refs || [])" :key="r"><p>{{ ref.quote }}</p><button v-if="detail.sources.find(s => s.id === ref.source_id)?.library_file_id" @click="reader = {fileId: detail.sources.find(s => s.id === ref.source_id)!.library_file_id!, part:ref.part, revision:ref.revision, quote:ref.quote}">核对原文 · 片段 {{ ref.part }}</button></blockquote><div v-if="active" class="actions"><button v-if="revisionTargets.find(t => t.task_link_id === task.id)?.can_insert_before" @click="startRevision('insert_before', task.id)" :disabled="busy">在此之前补充</button><button v-if="revisionTargets.find(t => t.task_link_id === task.id)?.can_replace" @click="startRevision('replace', task.id)" :disabled="busy">调整这一步内容</button></div><button v-if="active && task.task_id && ['todo','doing'].includes(task.status)" @click="complete(task.task_id)" :disabled="busy">标记完成</button></div></article>
       <ResearchPlanHistory :key="`history-${project.id}`" :project-id="project.id" :version="project.version" />
     </template>
   </section>

@@ -3,9 +3,11 @@
  * 输入区：附件（POST /ai/attachments multipart → attachment_ids 随消息）+ 发送/停止。
  * 审批 pending 或 run 进行中时发送禁用；409 冲突给友好提示（可关闭）。
  */
-import { computed, inject, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, inject, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useResizeObserver } from '@vueuse/core'
-import { useConversationStore } from '../../stores/conversation'
+import { DRAFT_ATTACHMENT_LIMIT, useConversationStore } from '../../stores/conversation'
+import type { LibraryFile } from '../../api/files'
+import LibraryPicker from '../LibraryPicker.vue'
 import { useRunStore } from '../../stores/run'
 import { CHAT_FOCUS_KEY } from '../../composables/hotkeyPorts'
 import AppIcon from '../AppIcon.vue'
@@ -23,6 +25,8 @@ watch(() => research.project?.id, () => { useProject.value = true })
 const text = computed({ get: () => conv.draftText, set: value => { conv.draftText = value; conv.saveDraft(true) } })
 const ownsRun = computed(() => run.conversationId === conv.activeId)
 const fileInput = ref<HTMLInputElement | null>(null)
+const picking = ref(false)
+const remaining = computed(() => DRAFT_ATTACHMENT_LIMIT - conv.draftAttachments.length - conv.pendingUploads)
 const ta = ref<HTMLTextAreaElement | null>(null)
 // 光标停在草稿末尾时，窗口变窄会增加折行，继续显示正在编辑的最后一行。
 let draftWidth = 0
@@ -48,6 +52,7 @@ function toggleBrainstorm(): void {
 }
 watch(() => conv.viewVersion, () => {
   planMode.value = false
+  picking.value = false
 })
 
 /* c 键全局聚焦入口：App 级 provide 注册表（CHAT_FOCUS_KEY），本组件挂载时登记
@@ -164,10 +169,20 @@ async function onFileChange(e: Event): Promise<void> {
   await addFiles(files)
 }
 
+function attachSaved(files: LibraryFile[]) {
+  conv.addAttachments(files.map(f => ({id:f.id, name:f.original_name})))
+  picking.value = false
+  void nextTick(focusTa)
+}
+
 async function addFiles(files: File[]): Promise<void> {
   if (!files.length) return
   if (attachmentsDisabled.value) {
     conv.error = '请等待当前操作结束后再添加附件。'
+    return
+  }
+  if (files.length > remaining.value) {
+    conv.error = `每份草稿最多可添加 ${DRAFT_ATTACHMENT_LIMIT} 个附件。还可添加 ${remaining.value} 个，本次未上传。`
     return
   }
   await Promise.all(files.map(file => conv.uploadAttachment(file)))
@@ -215,6 +230,8 @@ function onDrop(e: DragEvent): void {
 
 <template>
   <div class="inputzone">
+    <LibraryPicker v-if="picking" mode="chat" :existing="conv.attachmentIds" :available="remaining"
+      @close="picking = false" @picked="attachSaved" />
     <label v-if="research.project" class="project-context"><input v-model="useProject" type="checkbox">结合当前项目：{{ research.project.title }}</label>
     <button v-if="!ownsRun && run.isActive && run.conversationId" class="session-link" @click="conv.select(run.conversationId)">返回正在执行的会话</button>
     <button v-if="conv.remoteRunId && !run.hasLiveStream()" class="session-link" @click="stopRemote">停止此会话的运行</button>
@@ -225,14 +242,14 @@ function onDrop(e: DragEvent): void {
       <div v-if="conv.folders.length || conv.draftAttachments.length || conv.uploading" class="chips">
         <span v-for="f in conv.folders" :key="'folder-' + f.id" class="chip" :title="f.root_path">
           <AppIcon name="folder" :size="11" />
-          {{ f.label }}
+          <span class="chip-name">{{ f.label }}</span>
           <button class="chip-x" :title="'移除文件夹 ' + f.label" :disabled="attachmentsDisabled" @click="conv.detachFolder(f.id)">
             <AppIcon name="x" :size="11" />
           </button>
         </span>
-        <span v-for="a in conv.draftAttachments" :key="a.id" class="chip">
-          {{ a.name }}
-          <button class="chip-x" :title="'移除附件 ' + a.name" @click="conv.removeAttachment(a.id)">
+        <span v-for="a in conv.draftAttachments" :key="a.id" class="chip" :title="a.name">
+          <span class="chip-name">{{ a.name }}</span>
+          <button class="chip-x" :title="'移除附件 ' + a.name" :aria-label="'移除附件 ' + a.name" @click="conv.removeAttachment(a.id)">
             <AppIcon name="x" :size="11" />
           </button>
         </span>
@@ -255,6 +272,10 @@ function onDrop(e: DragEvent): void {
           <AppIcon name="paperclip" :size="16" />
         </button>
         <input ref="fileInput" type="file" multiple class="file-hidden" @change="onFileChange" />
+        <button class="ibtn" title="从资料库选择" aria-label="从资料库添加附件" aria-haspopup="dialog"
+          :disabled="attachmentsDisabled || conv.uploading" @click="picking = true">
+          <AppIcon name="library" :size="16" />
+        </button>
         <button
           v-if="hasFolderBridge"
           class="ibtn"
@@ -331,6 +352,8 @@ function onDrop(e: DragEvent): void {
   background: var(--amber-wash);
 }
 .chips {
+  max-height: min(116px, 20dvh);
+  overflow: auto;
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
@@ -346,11 +369,13 @@ function onDrop(e: DragEvent): void {
   background: var(--bg-sink);
   border-radius: var(--radius-pill);
   padding: 3px 10px;
-  max-width: 240px;
+  max-width: min(240px, 100%);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.chip-name { overflow:hidden; text-overflow:ellipsis; }
+.chip svg, .chip-x { flex:none; }
 .chip.uploading {
   color: var(--amber-soft);
   border-color: var(--amber-border-dim);
@@ -358,7 +383,8 @@ function onDrop(e: DragEvent): void {
 .chip-x {
   display: flex;
   color: var(--ink-3);
-  padding: 1px;
+  padding: 5px;
+  margin: -4px -5px -4px -3px;
 }
 .chip-x:hover {
   color: var(--terra-soft);
@@ -388,7 +414,6 @@ function onDrop(e: DragEvent): void {
 }
 .row {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
 }
@@ -415,6 +440,8 @@ function onDrop(e: DragEvent): void {
   display: none;
 }
 .plan-toggle {
+  white-space: nowrap;
+  flex: none;
   margin-left: 6px;
   font-size: 12px;
   color: var(--ink-3);
@@ -433,7 +460,7 @@ function onDrop(e: DragEvent): void {
   background: var(--amber-wash);
 }
 .model-chip {
-  min-width: 0;
+  min-width: 36px;
   max-width: 145px;
   margin-left: 6px;
   font-size: 12px;
@@ -457,6 +484,17 @@ function onDrop(e: DragEvent): void {
   .inputbox { padding-inline: 9px; }
   .model-chip { max-width: 84px; }
   .row:has(.stop + .send) .model-chip span { display: none; }
+}
+@container chat (max-width: 365px) {
+  .model-chip span { display:none; }
+  .model-chip { min-width:30px; min-height:28px; }
+  .plan-toggle { padding-inline:6px; }
+}
+@container chat (max-width: 355px) {
+  .row:has(.stop + .send) .ibtn:disabled { display:none; }
+}
+@container chat (max-width: 315px) {
+  .row { flex-wrap:wrap; }
 }
 .send {
   margin-left: auto;

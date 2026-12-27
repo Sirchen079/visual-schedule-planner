@@ -1,5 +1,6 @@
 /** 资料库 REST 接口。上传使用 multipart 表单；类型来自生成的 rest.d.ts。 */
 import type { components } from './contracts/rest'
+import { downloadFile } from './download'
 import { http, HttpError } from './http'
 
 type schemas = components['schemas']
@@ -7,18 +8,22 @@ type schemas = components['schemas']
 /** 文件解析状态标签；未知状态保留原值。 */
 export type ParseStatus = 'parsed' | 'pending' | 'unsupported' | 'failed' | (string & {})
 
-/**
- * Markdown 副本状态（后端新增字段；rest.d.ts 红线不重生成，类型自持，仿 memories.ts 手写）。
- * none=无副本（链接资源/图片/解析失败）；done=副本已生成；
- * pending=扫描页 OCR 进行中（后台逐页转换，终态 done/failed）；failed=OCR 有失败页，可 reparse 重试。
- */
-export type MdStatus = 'none' | 'done' | 'pending' | 'failed' | (string & {})
-
-/** 资料库文件类型 = 生成 FileOut + 手写扩展 md_status（所有返回 FileOut 的端点均带）。 */
+export type MdStatus = 'none' | 'done' | 'waiting' | 'pending' | 'failed' | (string & {})
 export type LibraryFile = schemas['FileOut'] & { md_status: MdStatus }
+export type FileQuery = schemas['FileQuery']
+export type FilePage = Omit<schemas['FilePage'], 'items'> & { items: LibraryFile[] }
+export type FilePatchInput = schemas['NotesEdit']
 
-export interface FilePatchInput {
-  notes?: string
+export function searchFiles(filters: FileQuery): Promise<FilePage> {
+  return http.post('/api/files/search', filters)
+}
+
+export function saveLink(link: schemas['LinkCreate']): Promise<LibraryFile> {
+  return http.post('/api/files/links', link)
+}
+
+export function downloadOriginal(file: LibraryFile): Promise<void> {
+  return downloadFile(`/api/files/${file.id}/download`, {}, file.original_name, '原文件')
 }
 
 export function listFiles(q?: string): Promise<LibraryFile[]> {
@@ -87,7 +92,7 @@ export async function uploadFile(file: File, notes?: string): Promise<LibraryFil
       body: form,
     })
   } catch {
-    throw new HttpError(0, '网络错误：无法连接本地服务（127.0.0.1:8421）')
+    throw new HttpError(0, '无法连接知时的本地服务，请稍后重试。')
   }
   if (!res.ok) throw await normalizeError(res)
   const text = await res.text()

@@ -1,13 +1,16 @@
 /** 在渲染后的正文中查找。范围跨越粗体、链接等行内节点，不改写正文或复制内容。 */
-export function textMatches(root: HTMLElement, term: string): Range[] {
-  if (!term) return []
-  const pattern = new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu')
+export function textMatches(root: HTMLElement, term: string | string[]): Range[] {
+  const terms = (Array.isArray(term) ? term : [term]).filter(Boolean)
+  if (!terms.length) return []
+  const pattern = new RegExp(terms.sort((a,b) => b.length - a.length)
+    .map(value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'giu')
   const result: Range[] = []
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
   const parts: { node: Text; start: number }[] = []
   let text = ''
   for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
     if (!node.length || node.parentElement?.closest('.katex-mathml,svg')) continue
+    if (node.parentElement?.hasAttribute('data-match-cell')) text += '\n'
     parts.push({ node, start: text.length })
     text += node.data
   }

@@ -12,6 +12,8 @@ import type { UserAnswer } from '../api/userInput'
 
 /** 待发队列的 localStorage 键前缀（按会话 id 隔离；'new' 表示尚未落库的新会话，与草稿同口径）。 */
 const QUEUE_KEY_PREFIX = 'zhishi:queued-messages:'
+// Same limit as server.routes.ai_sessions.Draft.attachments.
+export const DRAFT_ATTACHMENT_LIMIT = 50
 
 /** 发送选项。排队场景仅保留文本：附件/计划等一次性意图不随队列入队。 */
 interface SendMessageOptions {
@@ -573,9 +575,18 @@ export const useConversationStore = defineStore('conversation', {
       this.error = null
       try {
         const r = await uploadAttachment(file)
-        if (this.viewVersion === version) { this.draftAttachments.push({ id: r.file_id, name: r.name }); this.saveDraft() }
+        if (this.viewVersion === version) this.addAttachments([{ id: r.file_id, name: r.name }])
       } catch (e) { if (this.viewVersion === version) this.error = e instanceof Error ? e.message : '附件上传失败' }
       finally { if (this.viewVersion === version) { this.pendingUploads--; this.uploading = this.pendingUploads > 0 } }
+    },
+    addAttachments(files: AttachmentMeta[]): void {
+      const ids = new Set(this.attachmentIds)
+      for (const file of files) {
+        if (ids.has(file.id)) continue
+        this.draftAttachments.push(file)
+        ids.add(file.id)
+      }
+      this.saveDraft()
     },
     removeAttachment(id: number): void { this.draftAttachments = this.draftAttachments.filter(a => a.id !== id); this.saveDraft() },
     clearAttachments(): void { this.draftAttachments = []; this.saveDraft() },

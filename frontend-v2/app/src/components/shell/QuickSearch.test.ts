@@ -8,6 +8,7 @@ import * as chat from '../../api/ai'
 import { registerFocusFormControl } from '../../composables/hotkeyPorts'
 import { useJournalStore } from '../../stores/journal'
 import { useHelpStore } from '../../stores/help'
+import { useLibraryStore } from '../../stores/library'
 import { hitTarget, matchingLinks, pageLinks } from '../../utils/searchTargets'
 import { parseCalendarTarget } from '../../api/calendarTarget'
 import QuickSearch from './QuickSearch.vue'
@@ -40,7 +41,7 @@ beforeEach(async () => {
   setActivePinia(pinia)
   const routes = [
     ['/', 'today', '今日'], ['/calendar', 'calendar', '日历'], ['/board', 'board', '看板'],
-    ['/journal', 'journal', '日记'], ['/settings', 'settings', '设置'],
+    ['/journal', 'journal', '日记'], ['/library', 'library', '资料库'], ['/settings', 'settings', '设置'],
   ].map(([path, name, title]) => ({ path, name, meta: { title, group: 'main' }, component: { render: () => null } }))
   router = createRouter({ history: createMemoryHistory(), routes: [
     ...routes, { path: '/chat', redirect: to => ({ path: '/', query: to.query }) },
@@ -75,6 +76,17 @@ afterEach(() => {
 })
 
 describe('全局搜索', () => {
+  it('指定资料范围后，Ctrl+Enter 将正文查询交给资料库，搜索词不出现在路由中', async () => {
+    getButton('资料').click()
+    await input('阶段总结与补充材料')
+    key('Enter', { ctrlKey:true, isComposing:true })
+    expect(useLibraryStore().incoming).toBeNull()
+    key('Enter', { ctrlKey:true })
+    await vi.waitFor(() => expect(router.currentRoute.value.fullPath).toBe('/library'))
+    expect(useLibraryStore().incoming).toEqual({ term:'阶段总结与补充材料' })
+    expect(open.value).toBe(false)
+  })
+
   it('同一会话的多条消息按编号分页，先阅览再继续会话，路由不记录搜索词', async () => {
     vi.spyOn(chat, 'conversationContext').mockResolvedValue({
       title: '研究讨论', has_older: false, has_newer: false,
@@ -130,7 +142,7 @@ describe('全局搜索', () => {
     expect(dialog().open).toBe(true)
     expect(document.activeElement).toBe(field())
     expect(api.searchLocal).not.toHaveBeenCalled()
-    expect(results()).toHaveLength(5)
+    expect(results()).toHaveLength(6)
     key('ArrowUp')
     await nextTick()
     expect(selected().textContent).toContain('设置')

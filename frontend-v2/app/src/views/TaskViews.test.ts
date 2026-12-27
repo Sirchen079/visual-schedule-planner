@@ -105,7 +105,9 @@ describe('从本机搜索进入资料库', () => {
     const library = useLibraryStore()
     library.query = '其他资料'
     library.items = []
-    vi.spyOn(files, 'listFiles').mockResolvedValue([{ ...file, id: 6, original_name: '别的文件' }, file])
+    const list = vi.spyOn(files, 'searchFiles').mockResolvedValue({
+      items: [{ ...file, id: 6, original_name: '别的文件' }, file], offset:30, total:32, positions:{},
+    })
     const patched = vi.spyOn(files, 'patchFile').mockRejectedValueOnce(new Error('备注写入失败'))
     const scrolled = vi.fn()
     const scroll = HTMLElement.prototype.scrollIntoView
@@ -116,13 +118,15 @@ describe('从本机搜索进入资料库', () => {
       expect(document.activeElement?.textContent).toContain(file.original_name)
       expect(scrolled.mock.instances[0]).toBe(document.activeElement)
       expect(library.query).toBe('')
+      expect(list).toHaveBeenCalledWith(expect.objectContaining({ query: '', locate: 7 }))
+      expect(library.offset).toBe(30)
       field<HTMLButtonElement>('.row[aria-current] .notes').click()
       await nextTick()
       const note = field<HTMLInputElement>('.notes-in')
       note.value = '还需校对'
       note.dispatchEvent(new Event('input'))
       await click('保存')
-      expect(patched).toHaveBeenCalledWith(7, { notes: '还需校对' })
+      expect(patched).toHaveBeenCalledWith(7, { notes: '还需校对', previous: '' })
       expect(field<HTMLInputElement>('.notes-in').value).toBe('还需校对')
       expect(field('[role=alert]').textContent).toContain('备注写入失败')
     } finally {
@@ -132,15 +136,16 @@ describe('从本机搜索进入资料库', () => {
 
   it('快速输入资料名时，晚返回的第一批结果不替换最终结果', async () => {
     const library = useLibraryStore()
-    let finish!: (rows: files.LibraryFile[]) => void
-    vi.spyOn(files, 'listFiles').mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
-      .mockResolvedValueOnce([file])
+    let finish!: (rows: files.FilePage) => void
+    vi.spyOn(files, 'searchFiles').mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+      .mockResolvedValueOnce({ items:[file], total:1, offset:0, positions:{} })
     const pending = library.load('科')
     await library.load('科目明细')
-    finish([{ ...file, id: 3 }])
+    finish({ items:[{ ...file, id: 3 }], total:23, offset:0, positions:{} })
     await pending
     expect(library.items).toEqual([file])
     expect(library.query).toBe('科目明细')
+    expect(library.total).toBe(1)
   })
 })
 
@@ -393,7 +398,7 @@ describe('回收站', () => {
     const library = useLibraryStore()
     library.query = '发票'
     library.items = []
-    const list = vi.spyOn(files, 'listFiles').mockResolvedValue([])
+    const list = vi.spyOn(files, 'searchFiles').mockResolvedValue({ items:[], total:0, offset:0, positions:{} })
     vi.mocked(files.restoreFile).mockRejectedValueOnce(new Error('连接中断'))
     await mount(TrashView)
     await vi.waitFor(() => expect(field('[data-kind="file"] .item')).toBeTruthy())
@@ -403,7 +408,7 @@ describe('回收站', () => {
     await click('恢复', '[data-kind="file"]')
     await vi.waitFor(() => expect(field('[role=status]')?.textContent).toContain('科目明细.pdf'))
     expect(library.items).toEqual([])
-    expect(list).toHaveBeenCalledWith('发票')
+    expect(list).toHaveBeenCalledWith(expect.objectContaining({ query: '发票' }))
     expect(field('[role=alert]')).toBeNull()
   })
 

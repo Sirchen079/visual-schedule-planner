@@ -1,15 +1,16 @@
 /**
  * 资料库 store：文件列表 + 上传 + 备注编辑 + 回收站（/library、/trash 视图共用）。
  *
- * - 搜索走 GET /api/files?q（后端过滤）；软删除/恢复/清除走 trash 三件套。
+ * - 目录按名称、备注和网址分页；软删除/恢复/清除走 trash 三件套。
  * - 软删除乐观移除 + 失败回滚。
  * - md_status：Markdown 副本状态；pending（扫描页 OCR 中）由视图按 3s 轮询单文件详情，
  *   终态（done/failed）自动停表；failed 可 reparse 重建。
  * - refreshAll 供 run done 自动刷新（AI 工具 bulk_delete_files/import_web_resources 等）。
  */
 import { defineStore } from 'pinia'
-import type { LibraryFile } from '../api/files'
-import { deleteFile, getFile, listFiles, listTrashFiles, patchFile, purgeFile, reparseFile, restoreFile, uploadFile } from '../api/files'
+import { HttpError } from '../api/http'
+import type { FilePage, FileQuery, LibraryFile } from '../api/files'
+import { deleteFile, getFile, searchFiles, listTrashFiles, patchFile, purgeFile, reparseFile, restoreFile, uploadFile } from '../api/files'
 
 /** 人类可读文件大小（纯函数，单测覆盖）。 */
 export function humanSize(bytes: number): string {
@@ -32,6 +33,8 @@ export function parseStatusLabel(status: string): string {
     pending: '待解析',
     unsupported: '不支持',
     failed: '解析失败',
+    needs_media: '音视频',
+    needs_vision: '图片',
   }
   return map[status] ?? status
 }
@@ -41,6 +44,7 @@ export function mdStatusLabel(status: string): string {
   const map: Record<string, string> = {
     done: '已转 Markdown',
     pending: 'OCR 识别中',
+    waiting: '待识别',
     failed: '识别失败',
   }
   return map[status] ?? (status === 'none' ? '' : status)
@@ -56,14 +60,24 @@ const mdPollers = new Map<number, ReturnType<typeof setInterval>>()
 /** 各文件连续失败计数（成功即清零）。 */
 const mdPollFailures = new Map<number, number>()
 
+export const PAGE_SIZE = 30
+
 export const useLibraryStore = defineStore('library', {
   state: () => ({
     items: null as LibraryFile[] | null,
     /** 当前搜索词（空 = 全部） */
     query: '',
+    kind: 'all' as NonNullable<FileQuery['kind']>,
+    order: 'recent' as NonNullable<FileQuery['order']>,
+    total: 0,
+    offset: 0,
     listRequest: 0,
-    loading: false,
+    incoming: null as { term: string } | null,
+    positions: {} as FilePage['positions'],
+    drafts: {} as Record<number, { notes: string; previous: string; name: string; uploaded: string }>,
     uploading: false,
+    uploadProgress: null as { done: number; count: number; current: string; failures: { file: File; reason: string }[] } | null,
+    loading: false,
     trash: null as LibraryFile[] | null,
     loadingTrash: false,
     error: null as string | null,
@@ -73,21 +87,33 @@ export const useLibraryStore = defineStore('library', {
   }),
 
   actions: {
-    async load(q?: string): Promise<void> {
+    async load(q?: string, options: { offset?: number; locate?: number } = {}): Promise<void> {
       const request = ++this.listRequest
       if (q !== undefined) this.query = q
       this.loading = true
       this.error = null
       try {
-        const rows = await listFiles(this.query || undefined)
+        const page = await searchFiles({
+          query: this.query.trim(), kind: this.kind, order: this.order, limit: PAGE_SIZE,
+          offset: options.offset ?? (q === undefined ? this.offset : 0), locate: options.locate,
+        })
         if (request !== this.listRequest) return
-        this.items = rows
+        this.items = page.items
+        this.positions = page.positions
+        this.offset = page.offset
+        this.total = page.total
         this.lastRefreshedAt = Date.now()
       } catch (e) {
         if (request === this.listRequest) this.error = e instanceof Error ? e.message : '资料库加载失败'
       } finally {
         if (request === this.listRequest) this.loading = false
       }
+    },
+
+    async locate(id?: number) {
+      this.kind = 'all'
+      this.order = 'recent'
+      await this.load('', { locate: id })
     },
 
     async loadTrash(): Promise<void> {
@@ -148,7 +174,11 @@ export const useLibraryStore = defineStore('library', {
         return
       }
       mdPollFailures.delete(fileId)
-      if (row.md_status !== 'pending') this.stopMdPolling(fileId)
+      if (row.md_status !== 'pending') {
+        this.stopMdPolling(fileId)
+        delete this.positions[fileId]
+        if (this.kind === 'attention') await this.load()
+      }
     },
 
     stopMdPolling(fileId: number): void {
@@ -189,36 +219,39 @@ export const useLibraryStore = defineStore('library', {
       }
     },
 
-    async upload(file: File, notes?: string): Promise<LibraryFile | null> {
+    async upload(files: File[]): Promise<void> {
+      if (!files.length || this.uploading) return
       this.uploading = true
       this.actionError = null
+      this.uploadProgress = { done: 0, count: files.length, current: '', failures: [] }
+      const progress = this.uploadProgress
       try {
-        const row = await uploadFile(file, notes)
-        // 搜索过滤中上传的新文件可能不匹配当前 q，简单起见清空过滤重拉
-        if (this.query) {
-          await this.load('')
-        } else if (this.items) {
-          this.items = [row, ...this.items]
-        } else {
-          await this.load('')
+        for (const file of files) {
+          progress.current = file.name
+          try { await uploadFile(file) }
+          catch (e) {
+            progress.failures.push({ file, reason: e instanceof Error ? e.message : '上传失败' })
+          }
+          progress.done++
         }
-        return row
-      } catch (e) {
-        this.actionError = e instanceof Error ? e.message : '上传失败'
-        return null
-      } finally {
-        this.uploading = false
-      }
+        progress.current = ''
+        await this.load()
+      } finally { this.uploading = false }
     },
 
-    async saveNotes(fileId: number, notes: string): Promise<boolean> {
+    async saveNotes(fileId: number): Promise<boolean> {
+      const draft = this.drafts[fileId]
+      if (!draft) return false
       this.actionError = null
       try {
-        const updated = await patchFile(fileId, { notes })
-        this.items = (this.items ?? []).map((f) => (f.id === fileId ? updated : f))
+        const updated = await patchFile(fileId, { notes: draft.notes, previous: draft.previous })
+        delete this.drafts[fileId]
+        this.applyFile(updated)
+        if (this.query) await this.load()
         return true
       } catch (e) {
         this.actionError = e instanceof Error ? e.message : '备注保存失败'
+        if (e instanceof HttpError && e.status === 409) await this.refreshFile(fileId)
         return false
       }
     },
@@ -233,6 +266,7 @@ export const useLibraryStore = defineStore('library', {
       this.actionError = null
       try {
         await deleteFile(fileId)
+        await this.load()
         return true
       } catch (e) {
         items.splice(idx, 0, removed) // 回滚
@@ -248,8 +282,11 @@ export const useLibraryStore = defineStore('library', {
         const row = await restoreFile(fileId)
         this.trash = (this.trash ?? []).filter((f) => f.id !== fileId)
         if (this.items !== null) {
-          if (this.query) await this.load()
-          else if (!this.items.some((f) => f.id === fileId)) this.items = [row, ...this.items]
+          if (this.query || this.total || this.kind !== 'all' || this.order !== 'recent') await this.load()
+          else if (!this.items.some((f) => f.id === fileId)) {
+            this.items = [row, ...this.items]
+            this.total = this.items.length
+          }
         }
         return true
       } catch (e) {
@@ -263,6 +300,8 @@ export const useLibraryStore = defineStore('library', {
       this.actionError = null
       try {
         await purgeFile(fileId)
+        delete this.drafts[fileId]
+        delete this.positions[fileId]
         this.trash = (this.trash ?? []).filter((f) => f.id !== fileId)
         return true
       } catch (e) {

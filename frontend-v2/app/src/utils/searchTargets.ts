@@ -9,7 +9,7 @@ export const sources: Record<SearchScope, { label: string; placeholder: string; 
   task: { label: '任务', placeholder: '任务标题、子任务、标签、说明或排期备注', icon: 'board' },
   event: { label: '日程', placeholder: '日程标题、地点或备注', icon: 'calendar' },
   journal: { label: '日记', placeholder: '已保存日记的日期、内容或心情', icon: 'journal' },
-  file: { label: '资料', placeholder: '资料名或备注', icon: 'library' },
+  file: { label: '资料', placeholder: '资料名、备注或网址', icon: 'library' },
   project: { label: '研究', placeholder: '学习与研究项目的标题', icon: 'research' },
   chat: { label: '对话', placeholder: '会话标题、消息、问答或附件名', icon: 'chat' },
   habit: { label: '习惯', placeholder: '习惯名称或备注', icon: 'habits' },

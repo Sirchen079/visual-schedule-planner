@@ -8,6 +8,7 @@ import { useJournalStore } from '../../stores/journal'
 import { useHelpStore } from '../../stores/help'
 import { useReportsStore } from '../../stores/reports'
 import { useInboxStore } from '../../stores/inbox'
+import { useLibraryStore } from '../../stores/library'
 import { hitTarget, matchingLinks, pageLinks, resultSections, scopes, sources, type SearchOption } from '../../utils/searchTargets'
 import AppIcon from '../AppIcon.vue'
 import MatchText from '../MatchText.vue'
@@ -84,6 +85,12 @@ function readHelp() {
   emit('close')
   useHelpStore().openGuide('usage', 0, term.value)
 }
+async function fullText() {
+  useLibraryStore().incoming = { term: term.value }
+  emit('navigate')
+  emit('close')
+  await router.push('/library')
+}
 async function loadNext() {
   const count = results.value.items.length
   await search.nextPage()
@@ -140,7 +147,10 @@ function handleKey(event: KeyboardEvent) {
     event.preventDefault()
     focusInput(true)
   } else if (event.target === input.value) {
-    if (key === 'Enter') {
+    if (key === 'Enter' && term.value && scope.value === 'file' && (event.ctrlKey || event.metaKey)) {
+      event.preventDefault()
+      void fullText()
+    } else if (key === 'Enter') {
       event.preventDefault()
       if (!activeRow.value && failed.value) void search.retry()
       else void openSelected()
@@ -227,8 +237,11 @@ function handleKey(event: KeyboardEvent) {
         </div>
         <footer>
           <span role="status">{{ live }}</span>
-          <span v-if="results.items.length" class="keys"><kbd>↑↓</kbd>选择<kbd>Enter</kbd>打开</span>
-          <button @click="emit('close'); emit('shortcuts')">键盘快捷键</button>
+          <button v-if="scope === 'file' && term" class="full-text" @click="fullText">搜正文 <kbd>Ctrl+Enter</kbd></button>
+          <template v-else>
+            <span v-if="results.items.length" class="keys"><kbd>↑↓</kbd>选择<kbd>Enter</kbd>打开</span>
+            <button @click="emit('close'); emit('shortcuts')">键盘快捷键</button>
+          </template>
         </footer>
       </div>
     </dialog>
@@ -289,6 +302,8 @@ h3 span { margin-left: 8px; font: 12px var(--mono); }
 .message button, .more { display: block; color: var(--amber-soft); margin: 6px auto 0; padding: 8px 12px; font-size: 13px; }
 footer { flex: none; gap: 16px; padding: 8px 20px; background: var(--bg-app); font-size: 12px; color: var(--ink-3); border-top: 1px solid var(--line); }
 footer [role="status"] { flex: 1; }
+footer .full-text { color:var(--amber-soft); }
+footer .full-text kbd { margin-left:6px; font:11px var(--mono); }
 footer button { color: var(--ink-2); font-size: inherit; padding-block: 6px; }
 footer button:hover, .message button:hover { color: var(--amber-soft); text-decoration: underline; }
 .keys { gap: 6px; }

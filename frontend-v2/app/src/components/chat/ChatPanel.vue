@@ -265,6 +265,9 @@ const headStatus = computed<'' | 'running' | 'approval' | 'input'>(() =>
   box-shadow: var(--shadow-panel);
   animation: chat-drawer-in 0.18s ease-out; /* prefers-reduced-motion 下被全局规则禁用 */
 }
+@media (max-width: 480px) {
+  .chat.chat-as-drawer { left:0; width:100%; border-right:0; }
+}
 @keyframes chat-drawer-in {
   from {
     opacity: 0;
