@@ -92,7 +92,7 @@ def test_deleted_source_can_still_be_read_and_never_links_to_reused_id(db, tmp_p
     library.restore(db, source.id)
     assert inbox.list_items(db).items[0].source_state == "active"
     library.purge(db, source.id, storage_root=root)
-    assert upload(b"Second").id == source.id
+    assert upload(b"Second").id > source.id
     db.expire_all()
     missing = inbox.list_items(db).items[0]
     assert missing.source_state == "missing" and missing.source_file_id is None

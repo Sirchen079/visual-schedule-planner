@@ -130,6 +130,26 @@ def test_legacy_done_with_unprocessed_pages_becomes_waiting_on_upgrade(db, scan,
         assert '已识别的第二页' in cache['text']
 
 
+def test_upgrade_restores_page_numbers_in_saved_ocr_headings(db, scan, monkeypatch):
+    file, folder = scan
+    markdown = '## 第 2 页（扫描页 · OCR）\n\n# 预算\n\n## 金额\n\n差旅费\n\n## 第 3 页\n\n附注'
+    snapshot = parsers.doc_from_markdown('pdf', markdown, warnings=['保留原有提示'])
+    snapshot.blocks[0]['location'] = '预算 · 金额'
+    snapshot.blocks[1]['location'] = '预算 · 第 3 页'
+    file.extracted_text = snapshot.to_json()
+    file.md_status = 'done'
+    service.write_markdown(folder, file.storage_path, markdown)
+    db.commit()
+    monkeypatch.setattr(ocr, '_spawn', lambda _: pytest.fail('页码校正仅使用本机原文'))
+    assert ocr.resume_pending(ocr._session_factory(db), folder) == 0
+    db.refresh(file)
+    cache = json.loads(file.extracted_text)
+    assert cache['blocks'][0]['location'] == '第 2 页（扫描页 · OCR） · 预算 · 金额'
+    assert cache['blocks'][1]['location'] == '第 3 页'
+    assert file.md_status == 'done' and cache['warnings'] == snapshot.warnings
+    assert cache['partial'] and cache['text'] == snapshot.text
+
+
 async def test_delete_stops_recognition_and_restore_is_resumable(db, scan, monkeypatch):
     file, folder = scan
     calls = []

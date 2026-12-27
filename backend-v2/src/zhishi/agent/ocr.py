@@ -7,7 +7,7 @@ ensure_parsed 落 pending 状态并经 ocr_kicker 钩子调度本模块 → 后�
 回填 extracted_text（中途可读、进度可见）→ 全部完成后 md_status=done。
 
 失败模式：单页超时/报错保留占位并记警告；存在失败页时 md_status=failed
-（资料库「重新解析」可重试）。密钥走 keyring，配置内只存引用。"""
+（资料库「重试未识别页」可继续）。密钥走 keyring，配置内只存引用。"""
 from __future__ import annotations
 
 import asyncio
@@ -152,7 +152,8 @@ def remaining_pages(snapshot: dict, markdown: str) -> list[int]:
 
 
 def recover_legacy_pages(db, storage_root: Path) -> None:
-    """2.35 中断后可能把未完成的 PDF 误标为 done。只修复本地状态，等用户选择继续。"""
+    """从本机 Markdown 恢复旧版漏记的扫描页和被 OCR 标题覆盖的页码。"""
+    from zhishi.adapters.parsers import doc_from_markdown
     from zhishi.domain import settingsvc
     from zhishi.domain.library.service import markdown_path
     from zhishi.domain.models import LibraryFile
@@ -161,9 +162,10 @@ def recover_legacy_pages(db, storage_root: Path) -> None:
     if settingsvc.get_setting(db, marker):
         return
     stmt = select(LibraryFile).where(
-        LibraryFile.md_status == 'done', LibraryFile.resource_type == 'file',
+        LibraryFile.md_status.in_(('done', 'failed', 'waiting')), LibraryFile.resource_type == 'file',
         LibraryFile.original_name.ilike('%.pdf'),
-        func.instr(LibraryFile.extracted_text, '此页为扫描图像，等待 OCR 识别') > 0,
+        (func.instr(LibraryFile.extracted_text, '此页为扫描图像，等待 OCR 识别') > 0)
+        | (func.instr(LibraryFile.extracted_text, '扫描页 · OCR') > 0),
     )
     for file in db.scalars(stmt):
         path = markdown_path(storage_root, file.storage_path)
@@ -173,14 +175,21 @@ def recover_legacy_pages(db, storage_root: Path) -> None:
             snapshot = json.loads(file.extracted_text)
             if snapshot.get('kind') != 'pdf':
                 continue
-            pages = remaining_pages(snapshot, path.read_text(encoding='utf-8'))
+            markdown = path.read_text(encoding='utf-8')
+            pages = remaining_pages(snapshot, markdown)
         except (OSError, ValueError):
             continue
-        if pages:
+        blocks = snapshot.get('blocks', [])
+        if any(not block['location'].startswith('第 ') for block in blocks):
+            rebuilt = doc_from_markdown('pdf', markdown).blocks
+            if [b['text'] for b in rebuilt] == [b['text'] for b in blocks]:
+                snapshot['blocks'] = rebuilt
+        if pages and (file.md_status == 'done' or not snapshot.get('ocr_pages')):
             snapshot.update(partial=True, ocr_pages=pages)
             snapshot.setdefault('warnings', []).append(f'还有 {len(pages)} 个扫描页未识别。')
-            file.extracted_text = json.dumps(snapshot, ensure_ascii=False)
-            file.md_status = 'waiting'
+            if file.md_status == 'done':
+                file.md_status = 'waiting'
+        file.extracted_text = json.dumps(snapshot, ensure_ascii=False)
     settingsvc.set_setting(db, marker, '1')
 
 
