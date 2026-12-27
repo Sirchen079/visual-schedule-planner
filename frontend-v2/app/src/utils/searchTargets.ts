@@ -78,10 +78,16 @@ export function hitTarget(kind: SearchKind, hit: SearchHit) {
 
 export type SearchOption =
   | { type: 'link'; link: PageLink; key: string }
+  | { type: 'timer'; mode: 'add' | 'list'; title: string; key: string }
   | { type: 'record'; kind: SearchKind; hit: SearchHit; key: string }
   | { type: 'more'; kind: SearchKind; total: number; key: string }
 
-export function resultSections(links: PageLink[], groups: SearchGroup[], overview: boolean) {
+const timerEntries = [
+  { mode: 'list', title: '计时记录', aliases: ['专注记录', '休息记录', '专注历史', '修改计时'] },
+  { mode: 'add', title: '补记时间', aliases: ['补记专注', '补记休息', '补录时间', '补记计时'] },
+] as const
+
+export function resultSections(links: PageLink[], groups: SearchGroup[], overview: boolean, query: string) {
   const sections: { label: string; total: number; start: number; items: SearchOption[] }[] = []
   const items: SearchOption[] = []
   function section(label: string, total: number, rows: SearchOption[]) {
@@ -89,6 +95,10 @@ export function resultSections(links: PageLink[], groups: SearchGroup[], overvie
     items.push(...rows)
   }
   if (links.length) section('页面与设置', 0, links.map(link => ({ type: 'link', link, key: link.target })))
+  if (overview && query.length >= 2) {
+    const timers = timerEntries.filter(row => row.title.includes(query) || row.aliases.some(word => word.includes(query)))
+    if (timers.length) section('计时', 0, timers.map(({ title, mode }) => ({ type: 'timer', title, mode, key: 'timer-' + mode })))
+  }
   for (const { kind, total, items: hits } of groups) {
     if (!hits.length) continue
     const rows: SearchOption[] = hits.map(hit => ({ type: 'record', kind, hit, key: kind + hit.id }))

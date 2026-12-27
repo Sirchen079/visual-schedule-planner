@@ -5,7 +5,7 @@ import { FEATURE_LESSONS, FEATURE_START } from '../content/features'
 
 export const useHelpStore = defineStore('help', {
   state: () => ({
-    guideOpen: false, page: 'usage' as GuidePage, section: 0,
+    guideOpen: false, guideQuery: '', page: 'usage' as GuidePage, section: 0,
     tourOpen: false, tourStep: 0, returnToTour: false,
     tourPhase: 'entry' as 'entry' | 'page', seenFeatures: [] as string[],
     initialized: false, initializing: false, interacted: false,
@@ -24,14 +24,16 @@ export const useHelpStore = defineStore('help', {
       } catch { /* The local guide remains available if the status request fails. */ }
       finally { this.initializing = false }
     },
-    openGuide(page: GuidePage = 'usage', section = 0) {
+    openGuide(page: GuidePage = 'usage', section = 0, query = '') {
       this.interacted = true
       this.returnToTour = this.tourOpen
       this.tourOpen = false
+      this.guideQuery = query
       this.page = page; this.section = section; this.guideOpen = true
     },
     closeGuide() {
       this.guideOpen = false
+      this.guideQuery = ''
       if (this.returnToTour) this.tourOpen = true
       this.returnToTour = false
     },

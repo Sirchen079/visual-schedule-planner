@@ -4,7 +4,9 @@ import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import { createApp, h, nextTick, ref, type App } from 'vue'
 import * as api from '../../api/search'
+import { registerFocusFormControl } from '../../composables/hotkeyPorts'
 import { useJournalStore } from '../../stores/journal'
+import { useHelpStore } from '../../stores/help'
 import { hitTarget, matchingLinks, pageLinks } from '../../utils/searchTargets'
 import { parseCalendarTarget } from '../../api/calendarTarget'
 import QuickSearch from './QuickSearch.vue'
@@ -70,6 +72,27 @@ afterEach(() => {
 })
 
 describe('全局搜索', () => {
+  it('本机无匹配时可以带着关键词查看内置教程，不写入地址栏', async () => {
+    await input('看到提醒')
+    await vi.waitFor(() => expect(getButton('在使用教程中查找')).toBeTruthy())
+    getButton('在使用教程中查找').click()
+    await nextTick()
+    expect(open.value).toBe(false)
+    expect(useHelpStore().guideQuery).toBe('看到提醒')
+    expect(useHelpStore().guideOpen).toBe(true)
+    expect(router.currentRoute.value.fullPath).toBe('/')
+  })
+  it.each([['补记时间', 'add'], ['计时记录', 'list'], ['补记专注', 'add']])('%s 在原页面打开计时窗口', async (word, target) => {
+    const history = vi.fn()
+    const detach = registerFocusFormControl({ expand: vi.fn(), collapse: vi.fn(), history })
+    try {
+      await input(word)
+      key('Enter')
+      await vi.waitFor(() => expect(history).toHaveBeenCalledWith(target))
+      expect(dialog().open).toBe(false)
+      expect(router.currentRoute.value.fullPath).toBe('/')
+    } finally { detach() }
+  })
   it('未输入时仅列页面，方向键循环选择，输入别名直接跳转到设置分区', async () => {
     expect(dialog().open).toBe(true)
     expect(document.activeElement).toBe(field())

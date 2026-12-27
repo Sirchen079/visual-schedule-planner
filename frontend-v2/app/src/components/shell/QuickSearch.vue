@@ -3,7 +3,10 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import type { SearchScope } from '../../api/search'
 import { useLocalSearch } from '../../composables/useLocalSearch'
+import { getFocusFormControl } from '../../composables/hotkeyPorts'
 import { useJournalStore } from '../../stores/journal'
+import { useHelpStore } from '../../stores/help'
+import { useReportsStore } from '../../stores/reports'
 import { hitTarget, matchingLinks, pageLinks, resultSections, scopes, sources, type SearchOption } from '../../utils/searchTargets'
 import AppIcon from '../AppIcon.vue'
 import MatchText from '../MatchText.vue'
@@ -22,7 +25,7 @@ const { term, groups, pending, failed, more } = search
 const links = pageLinks(router.options.routes)
 const results = computed(() => resultSections(
   scope.value === 'all' ? matchingLinks(links, term.value) : [],
-  groups.value, scope.value === 'all',
+  groups.value, scope.value === 'all', term.value,
 ))
 const total = computed(() => groups.value.reduce((n, group) => n + group.total, 0))
 const active = ref(0)
@@ -34,7 +37,7 @@ const live = computed(() => {
   if (!term.value || !results.value.items.length) {
     return scope.value === 'journal' ? '草稿可在日记本里搜索' : '只搜索本机'
   }
-  return total.value ? '找到 ' + total.value + ' 条记录' : '仅匹配到页面或设置'
+  return total.value ? '找到 ' + total.value + ' 条记录' : '找到 ' + results.value.items.length + ' 个入口'
 })
 function reveal() {
   list.value?.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest' })
@@ -73,6 +76,10 @@ function clear() {
   query.value = ''
   focusInput()
 }
+function readHelp() {
+  emit('close')
+  useHelpStore().openGuide('usage', 0, term.value)
+}
 async function loadNext() {
   const count = results.value.items.length
   await search.nextPage()
@@ -85,7 +92,16 @@ async function loadNext() {
 }
 async function choose(row: SearchOption) {
   if (row.type === 'more') return narrow(row.kind)
+  if (row.type === 'timer') {
+    emit('close')
+    await nextTick()
+    getFocusFormControl()?.history(row.mode)
+    return
+  }
   if (row.type === 'record' && row.kind === 'journal') journal.historyQuery = term.value
+  if (row.type === 'record' && row.kind === 'report') {
+    useReportsStore().incoming = { id: Number(row.hit.id), term: term.value }
+  }
   const target = row.type === 'link' ? row.link.target : hitTarget(row.kind, row.hit)
   emit('navigate')
   emit('close')
@@ -157,6 +173,11 @@ function handleKey(event: KeyboardEvent) {
                   <kbd v-if="row.link.shortcut">{{ row.link.shortcut }}</kbd>
                   <span v-else-if="row.link.detail" class="meta">{{ row.link.detail }}</span>
                 </template>
+                <template v-else-if="row.type === 'timer'">
+                  <AppIcon name="timer" :size="16" />
+                  <span class="copy"><MatchText :text="row.title" :term="term" /></span>
+                  <span class="meta">打开窗口</span>
+                </template>
                 <span v-else-if="row.type === 'more'" class="expand">查看全部 {{ row.total }} 条{{ sources[row.kind].label }}</span>
                 <template v-else>
                   <AppIcon :name="sources[row.kind].icon" :size="16" />
@@ -182,7 +203,7 @@ function handleKey(event: KeyboardEvent) {
             <template v-else>
               <p>没有匹配的{{ scope === 'all' ? '记录' : sources[scope].label }}</p>
               <button v-if="scope !== 'all'" @click="narrow('all')">搜索全部</button>
-              <button v-else @click="clear">清空搜索</button>
+              <button v-else @click="readHelp">在使用教程中查找</button>
             </template>
           </div>
         </div>

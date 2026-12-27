@@ -1,428 +1,156 @@
 <script setup lang="ts">
-/**
- * 报表视图（/reports，次导航）：晨报/日报/周报的列表 + 纸面详情。
- * - 数据：GET /ai/reports（列表即全文，选中不二次请求）；生成 POST /ai/reports/{daily|weekly}
- * - 生成依赖启用的 AI 配置与 LLM 额度：失败（400/422）在行内告警中呈现，可重试，不静默
- * - 晨报不可手动生成（后端同日幂等自动产出），故生成入口只有日报/周报
- * - 自动刷新：与壳层同款接线 —— watch run.phase 到 completed/cancelled 即重拉
- */
-import { computed, onMounted, ref, watch } from 'vue'
-import DomainState from '../components/domain/DomainState.vue'
-import { useReportsStore, type ReportFilter } from '../stores/reports'
-import { useRunStore } from '../stores/run'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import type { Report } from '../api/reports'
-import { renderMarkdown } from '../utils/md'
+import PeriodPicker from '../components/domain/PeriodPicker.vue'
+import ReportArchive from '../components/domain/ReportArchive.vue'
+import ReviewSheet from '../components/domain/ReviewSheet.vue'
+import { useLocalClock } from '../stores/clock'
+import { useFocusStore } from '../stores/focus'
+import { useReportsStore } from '../stores/reports'
+import { useRunStore } from '../stores/run'
+import { useSettingsStore } from '../stores/settings'
+import { mondayOf, parseIsoDate, toIsoDate } from '../utils/date'
 
-const store = useReportsStore()
+const route = useRoute()
+const router = useRouter()
+const clock = useLocalClock()
+const focus = useFocusStore()
 const run = useRunStore()
+const settings = useSettingsStore()
+const store = useReportsStore()
+const targetId = computed(() => Number(route.query.report) || undefined)
+const archive = computed(() => !!targetId.value || route.query.tab === 'saved')
+const day = computed(() => {
+  const value = route.query.day
+  return typeof value === 'string' && value <= clock.today && toIsoDate(parseIsoDate(value)) === value ? value : clock.today
+})
+const weekly = computed(() => route.query.period !== 'daily')
+const type = computed(() => weekly.value ? 'weekly' : 'daily')
+const label = computed(() => weekly.value ? '周报' : '日报')
+const config = computed(() => settings.configs?.find(row => row.enabled))
+const current = computed(() => store.review?.report_type === type.value &&
+  store.review.period_start === (weekly.value ? mondayOf(day.value) : day.value) ? store.review : null)
+const scroll = ref<HTMLElement>()
+const generatingLocal = ref(false)
+const notice = ref('')
+const lastReport = ref<Report>()
+let mounted = true
 
-const TYPE_LABEL: Record<string, string> = { briefing: '晨报', daily: '日报', weekly: '周报' }
-const FILTERS: { key: ReportFilter; label: string }[] = [
-  { key: 'all', label: '全部' },
-  { key: 'briefing', label: '晨报' },
-  { key: 'daily', label: '日报' },
-  { key: 'weekly', label: '周报' },
-]
-
-function typeLabel(t: string): string {
-  return TYPE_LABEL[t] ?? t
+function view(date: string, week: boolean) {
+  store.actionError = null
+  notice.value = ''
+  void router.replace({ query: { day: date === clock.today ? undefined : date, period: week ? 'weekly' : 'daily' } })
 }
-function periodLabel(r: Report): string {
-  return r.period_start === r.period_end ? r.period_start : `${r.period_start} ~ ${r.period_end}`
+function openReview(row: Report) {
+  const anchor = day.value >= row.period_start && day.value <= row.period_end ? day.value : row.period_start
+  view(anchor, row.report_type === 'weekly')
 }
-function createdLabel(r: Report): string {
-  return r.created_at.slice(0, 16).replace('T', ' ')
+function saved(id?: number) {
+  store.actionError = null
+  notice.value = ''
+  void router.replace({ query: { period: route.query.period, day: route.query.day, tab: 'saved', report: id } })
 }
-function modelLabel(r: Report): string {
-  return r.model_name === 'rule' ? '规则生成' : r.model_name
+function refresh() {
+  if (!archive.value) void store.loadReview(type.value, day.value)
 }
-
-const renderedContent = computed(() => (store.selected ? renderMarkdown(store.selected.content) : ''))
-
-/* 删除两段确认（与设置页永久授权同款） */
-const confirmingDelete = ref<number | null>(null)
-function requestDelete(id: number): void {
-  if (confirmingDelete.value === id) {
-    confirmingDelete.value = null
-    void store.remove(id)
+function reload() {
+  if (archive.value) store.refreshKey++
+  else refresh()
+}
+async function generate(local: boolean) {
+  const chosenDate = day.value, kind = type.value
+  generatingLocal.value = local
+  notice.value = ''
+  const row = await store.generate(kind, chosenDate, local)
+  if (!row || !mounted) return
+  if (!archive.value && chosenDate === day.value && kind === type.value) {
+    await store.select(row.id, row)
+    saved(row.id)
   } else {
-    confirmingDelete.value = id
+    lastReport.value = row
+    notice.value = row.title + ' 已保存。'
   }
 }
-watch(
-  () => store.selectedId,
-  () => (confirmingDelete.value = null),
-)
-
-onMounted(() => {
-  if (store.reports === null) void store.load()
+watch([day, weekly, archive], async () => {
+  store.actionError = null
+  refresh()
+  await nextTick()
+  if (scroll.value) scroll.value.scrollTop = 0
+}, { immediate: true })
+watch([() => store.refreshKey, () => focus.revision], refresh)
+watch(() => run.phase, (p, prev) => {
+  if (prev && (p === 'completed' || p === 'cancelled')) reload()
 })
-
-watch(
-  () => run.phase,
-  (p, prev) => {
-    if (prev && (p === 'completed' || p === 'cancelled')) void store.load()
-  },
-)
+onMounted(() => {
+  if (settings.configs === null && !settings.loadingConfigs) void settings.loadConfigs()
+  window.addEventListener('zhishi:tasks-changed', refresh)
+  window.addEventListener('focus', refresh)
+})
+onBeforeUnmount(() => {
+  mounted = false
+  window.removeEventListener('zhishi:tasks-changed', refresh)
+  window.removeEventListener('focus', refresh)
+})
 </script>
 
 <template>
   <section class="reports-view">
-    <Teleport defer to="#head-actions">
-      <button
-        class="gen"
-        :disabled="store.generating.includes('daily')"
-        @click="store.generate('daily')"
-      >
-        {{ store.generating.includes('daily') ? '生成中…' : '生成日报' }}
-      </button>
-      <button
-        class="gen"
-        :disabled="store.generating.includes('weekly')"
-        @click="store.generate('weekly')"
-      >
-        {{ store.generating.includes('weekly') ? '生成中…' : '生成周报' }}
-      </button>
-      <button class="gen ghost" @click="store.load()">刷新</button>
-    </Teleport>
-
-    <header class="rv-head">
-      <span class="rv-caption">日报周报</span>
-      <span class="rv-note">晨报由知时每日自动备好；日报/周报由 AI 汇总生成，也可手动补一份。</span>
-    </header>
-
-    <nav class="rv-filters" aria-label="报表类型筛选">
-      <button
-        v-for="f in FILTERS"
-        :key="f.key"
-        class="flt"
-        :class="{ on: store.filter === f.key }"
-        @click="store.setFilter(f.key)"
-      >
-        {{ f.label }}
-      </button>
-    </nav>
-
-    <p v-if="store.actionError" class="rv-error" role="alert">{{ store.actionError }}</p>
-
-    <div class="rv-body">
-      <!-- 列表 -->
-      <section class="rv-list">
-        <DomainState
-          :loading="store.loading"
-          loading-text="正在拉取报表…"
-          :error="store.error"
-          :empty="!store.loading && store.reports !== null && store.reports.length === 0"
-          empty-title="还没有报表"
-          @retry="store.load()"
-        >
-          晨报会在每天自动出现；点右上「生成日报 / 生成周报」让 AI 汇总一段时期。
-        </DomainState>
-        <ul v-if="store.reports && store.reports.length > 0" class="items">
-          <li v-for="r in store.reports" :key="r.id">
-            <button
-              class="row"
-              :class="{ on: store.selectedId === r.id }"
-              @click="store.select(r.id)"
-            >
-              <span class="row-top">
-                <span class="badge" :data-type="r.report_type">{{ typeLabel(r.report_type) }}</span>
-                <span class="row-title">{{ r.title }}</span>
-              </span>
-              <span class="row-meta">{{ periodLabel(r) }} · {{ modelLabel(r) }}</span>
+    <div class="report-container">
+      <nav aria-label="复盘与报告">
+        <button type="button" :aria-pressed="!archive" @click="view(day, weekly)">本地复盘</button>
+        <button type="button" :aria-pressed="archive" @click="saved()">已保存的报告</button>
+        <button type="button" class="refresh" :disabled="archive ? store.loading : store.reviewLoading" @click="reload">刷新</button>
+      </nav>
+      <p v-if="notice" role="status">{{ notice }} <button type="button" @click="saved(lastReport?.id)">打开报告</button></p>
+      <ReportArchive v-if="archive" :target-id="targetId" @leave-target="saved()" @review="openReview" />
+      <div v-else ref="scroll" class="preview">
+        <PeriodPicker :day="day" :weekly="weekly" @change="view" />
+        <p v-if="store.reviewError" role="alert">{{ store.reviewError }} <button type="button" @click="refresh">重试</button></p>
+        <p v-else-if="!current" class="hint" role="status">正在读取本地记录…</p>
+        <template v-else>
+          <div class="save">
+            <button type="button" class="primary" :disabled="!!store.generating.length || store.reviewLoading" @click="generate(true)">
+              {{ store.generating.length && generatingLocal ? '正在保存…' : '保存本地' + label }}
             </button>
-          </li>
-        </ul>
-      </section>
-
-      <!-- 纸面详情 -->
-      <section class="rv-paper-wrap">
-        <div v-if="store.selected" class="paper">
-          <header class="paper-head">
-            <h2 class="paper-title">{{ store.selected.title }}</h2>
-            <p class="paper-meta">
-              {{ typeLabel(store.selected.report_type) }} · {{ periodLabel(store.selected) }} ·
-              {{ modelLabel(store.selected) }} · 记于 {{ createdLabel(store.selected) }}
-            </p>
-          </header>
-          <!-- eslint-disable-next-line vue/no-v-html -- renderMarkdown 已做整体 HTML 转义 -->
-          <article class="paper-body" v-html="renderedContent" />
-          <footer class="paper-foot">
-            <button
-              class="del"
-              :class="{ sure: confirmingDelete === store.selected.id }"
-              :disabled="store.deleting.includes(store.selected.id)"
-              @click="requestDelete(store.selected.id)"
-            >
-              {{ confirmingDelete === store.selected.id ? '确认删除（不可恢复）' : '删除这份报表' }}
+            <button v-if="config" type="button" class="ai" :disabled="!!store.generating.length || store.reviewLoading" @click="generate(false)">
+              {{ store.generating.length && !generatingLocal ? 'AI 生成中…' : 'AI 生成' + label }}
             </button>
-          </footer>
-        </div>
-        <div v-else-if="!store.loading && store.reports && store.reports.length > 0" class="paper-hint">
-          从左边挑一份报表看看。
-        </div>
-      </section>
+            <p v-if="config" class="hint">AI 生成会把任务、标签和专注摘要发给 {{ config.name }}。</p>
+            <p v-else-if="settings.configsError" class="hint">模型配置读取失败。<button type="button" @click="settings.loadConfigs()">重试</button></p>
+            <p v-else-if="!settings.loadingConfigs" class="hint">本地保存不需要 AI。<RouterLink to="/settings?section=configs">配置模型</RouterLink></p>
+          </div>
+          <p v-if="store.actionError" role="alert">
+            {{ store.actionError }}
+            <template v-if="!generatingLocal">可直接保存本地{{ label }}，或<RouterLink to="/settings?section=configs">检查模型设置</RouterLink>。</template>
+          </p>
+          <ReviewSheet :review="current" :day="day" @day="view($event, false)" @refresh="refresh" />
+        </template>
+      </div>
     </div>
   </section>
 </template>
 
 <style scoped>
-.reports-view {
-  flex: 1;
-  min-height: 0;
-  padding: 18px 22px 24px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  overflow: auto;
-}
-
-.gen {
-  font-size: 12.5px;
-  color: var(--amber-soft);
-  border: 1px solid var(--line-2);
-  border-radius: var(--radius-pill);
-  padding: 4px 13px;
-}
-.gen:hover {
-  border-color: var(--line-hover);
-}
-.gen:disabled {
-  /* 浅色 --ctl-disabled-opacity=0.75（禁用文字须 ≥3:1）；暗色 fallback 0.5 不变 */
-  opacity: var(--ctl-disabled-opacity, 0.5);
-  cursor: default;
-}
-.gen.ghost {
-  color: var(--ink-2);
-}
-
-.rv-head {
-  display: flex;
-  align-items: baseline;
-  gap: 12px;
-}
-.rv-caption {
-  font-family: var(--serif);
-  font-size: 15px;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  color: var(--ink-2);
-}
-.rv-note {
-  font-size: 11.5px;
-  color: var(--ink-3);
-}
-
-.rv-filters {
-  display: flex;
-  gap: 6px;
-}
-.flt {
-  font-size: 12px;
-  color: var(--ink-3);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-pill);
-  padding: 3px 12px;
-}
-.flt:hover {
-  border-color: var(--line-hover);
-  color: var(--ink-2);
-}
-.flt.on {
-  color: var(--amber-soft);
-  border-color: var(--line-hover);
-}
-
-.rv-error {
-  font-size: 12.5px;
-  color: var(--terra-soft);
-  border: 1px dashed var(--terra-dashed);
-  border-radius: var(--radius-s);
-  padding: 8px 12px;
-}
-
-.rv-body {
-  flex: 1;
-  min-height: 0;
-  display: grid;
-  grid-template-columns: minmax(280px, 340px) 1fr;
-  gap: 14px;
-  align-items: start;
-}
-
-.rv-list {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.items {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.row {
-  width: 100%;
-  text-align: left;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  border: 1px solid var(--line);
-  background: var(--bg-raise);
-  border-radius: var(--radius-s);
-  padding: 9px 12px;
-}
-.row:hover {
-  border-color: var(--line-hover);
-}
-.row.on {
-  border-color: var(--line-hover);
-  background: var(--bg-app);
-}
-.row-top {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  min-width: 0;
-}
-.badge {
-  flex: none;
-  font-size: 10.5px;
-  letter-spacing: 0.08em;
-  color: var(--amber-soft);
-  border: 1px solid var(--line-2);
-  border-radius: var(--radius-pill);
-  padding: 1px 8px;
-}
-.badge[data-type='briefing'] {
-  color: var(--ink-2);
-}
-.badge[data-type='weekly'] {
-  color: var(--terra-soft);
-}
-.row-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--ink);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.row-meta {
-  font-family: var(--mono);
-  font-size: 11px;
-  color: var(--ink-3);
-}
-
-/* 纸面详情：A 的纸张意象 —— 衬线标题 + 米色纸面 + 细边 */
-.rv-paper-wrap {
-  min-width: 0;
-}
-.paper {
-  border: 1px solid var(--line);
-  border-radius: var(--radius-m);
-  background: var(--bg-raise);
-  padding: 26px 30px 20px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-.paper-head {
-  border-bottom: 1px solid var(--line);
-  padding-bottom: 12px;
-}
-.paper-title {
-  font-family: var(--serif);
-  font-size: 20px;
-  font-weight: 600;
-  letter-spacing: 0.05em;
-  color: var(--ink);
-}
-.paper-meta {
-  margin-top: 6px;
-  font-family: var(--mono);
-  font-size: 11px;
-  color: var(--ink-3);
-}
-.paper-body {
-  font-size: 13.5px;
-  line-height: 1.9;
-  color: var(--ink-2);
-}
-.paper-body :deep(p) {
-  margin: 0 0 4px;
-}
-.paper-body :deep(ul),
-.paper-body :deep(ol) {
-  margin: 4px 0 8px;
-  padding-left: 22px;
-}
-.paper-body :deep(li) {
-  margin: 2px 0;
-}
-.paper-body :deep(strong) {
-  color: var(--ink);
-}
-.paper-body :deep(code) {
-  font-family: var(--mono);
-  font-size: 12px;
-  color: var(--amber-soft);
-}
-.paper-body :deep(table) {
-  border-collapse: collapse;
-  margin: 8px 0;
-  font-size: 12.5px;
-}
-.paper-body :deep(th),
-.paper-body :deep(td) {
-  border: 1px solid var(--line);
-  padding: 4px 10px;
-}
-.paper-body :deep(th) {
-  color: var(--ink);
-  font-weight: 600;
-}
-.paper-foot {
-  border-top: 1px solid var(--line);
-  padding-top: 12px;
-  display: flex;
-  justify-content: flex-end;
-}
-.del {
-  font-size: 11.5px;
-  color: var(--terra-soft);
-  border: 1px solid var(--line-2);
-  border-radius: var(--radius-s);
-  padding: 3px 10px;
-}
-.del:hover {
-  border-color: var(--terra-dashed);
-}
-.del.sure {
-  border-color: var(--terra-dashed);
-  background: var(--bg-app);
-}
-.del:disabled {
-  /* 同 gen：浅色 0.75、暗色 fallback 0.5 不变 */
-  opacity: var(--ctl-disabled-opacity, 0.5);
-  cursor: default;
-}
-.paper-hint {
-  padding: 40px 0;
-  text-align: center;
-  font-size: 12.5px;
-  color: var(--ink-3);
-}
-
-@media (max-width: 880px) {
-  .rv-body {
-    grid-template-columns: 1fr;
-  }
-  .paper {
-    padding: 18px 16px 14px;
-  }
-  .paper-title {
-    font-size: 17px;
-  }
-}
+.reports-view { container-type:inline-size; display:flex; flex:1; min-height:0; min-width:0; }
+.report-container { flex:1; display:flex; flex-direction:column; gap:14px; max-width:1140px; min-width:0; min-height:0; padding:4px clamp(14px,3cqw,36px) 16px; margin-inline:auto; }
+nav,.save { display:flex; align-items:center; flex-wrap:wrap; gap:10px; }
+nav { border-bottom:1px solid var(--line-2); gap:16px; }
+button { font:500 13px/1.5 var(--sans); border-radius:7px; color:var(--ink-2); padding:6px 10px; min-height:32px; }
+button:disabled { cursor:default; opacity:var(--ctl-disabled-opacity); }
+button:focus-visible,a:focus-visible { outline:2px solid var(--amber); outline-offset:2px; }
+button:hover:not(:disabled) { color:var(--ink); background:var(--ink-wash); }
+nav button[aria-pressed] { padding:13px 0 11px; border-bottom:2px solid transparent; border-radius:0; font-size:15px; color:var(--ink-3); background:none; }
+nav button[aria-pressed=true] { color:var(--ink); border-color:var(--terra-soft); font-weight:600; }
+.refresh { margin-left:auto; }
+.preview { overflow:auto; min-height:0; overscroll-behavior:contain; padding:4px 6px 12px; margin:-4px -6px; }
+.save { margin-top:14px; padding-bottom:14px; border-bottom:1px solid var(--line-2); }
+.save > button { min-height:36px; padding:7px 14px; }
+.primary { font-weight:600; color:var(--btn-new-text); background:var(--btn-new-bg); }
+.primary:hover:not(:disabled) { color:var(--btn-new-text); background:var(--btn-new-bg-hover); }
+.ai { border:1px solid var(--line-2); color:var(--amber-soft); }
+.hint { flex:1; margin:0; min-width:min(222px,100%); font:13px/1.6 var(--sans); color:var(--ink-3); overflow-wrap:anywhere; }
+a { color:var(--terra-soft); text-underline-offset:4px; }
+[role=status],[role=alert] { padding-block:10px; font-size:13px; color:var(--ink-2); margin:0; overflow-wrap:anywhere; }
+[role=alert] { color:var(--terra-soft); }
 </style>
